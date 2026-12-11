@@ -1,0 +1,161 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation Helpers
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+             data.selectedTheme is string && data.selectedTheme.size() >= 1 && data.selectedTheme.size() <= 40 &&
+             data.preferredTvIp is string && data.preferredTvIp.size() <= 64 &&
+             data.voiceGender is string && data.voiceGender in ['MALE', 'FEMALE'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedZoneConfig(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.zoneNumber is int && data.zoneNumber >= 1 && data.zoneNumber <= 4 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.groupKey is string && data.groupKey in ['subtitle', 'guide', 'objective', 'free'] &&
+             data.colorHex is int &&
+             data.active is bool &&
+             data.xPercent is number && data.xPercent >= 0.0 && data.xPercent <= 1.0 &&
+             data.yPercent is number && data.yPercent >= 0.0 && data.yPercent <= 1.0 &&
+             data.widthPercent is number && data.widthPercent >= 0.05 && data.widthPercent <= 1.0 &&
+             data.heightPercent is number && data.heightPercent >= 0.05 && data.heightPercent <= 1.0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedDialogue(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.gameTitle is string && data.gameTitle.size() >= 1 && data.gameTitle.size() <= 100 &&
+             (!('originalText' in data) || data.originalText == null || (data.originalText is string && data.originalText.size() <= 1000)) &&
+             data.translatedText is string && data.translatedText.size() >= 1 && data.translatedText.size() <= 1000 &&
+             data.groupKey is string && data.groupKey in ['subtitle', 'guide', 'objective', 'free'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedGlossaryTerm(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.sourceTerm is string && data.sourceTerm.size() >= 1 && data.sourceTerm.size() <= 120 &&
+             data.targetPersian is string && data.targetPersian.size() >= 1 && data.targetPersian.size() <= 200 &&
+             data.category is string && data.category in ['CHARACTER', 'LOCATION', 'ITEM', 'QUEST', 'GENERAL'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Collection: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'selectedTheme', 'preferredTvIp', 'voiceGender', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'selectedTheme', 'preferredTvIp', 'voiceGender', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'selectedTheme', 'preferredTvIp', 'voiceGender', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: /users/{userId}/zones/{zoneId}
+      match /zones/{zoneId} {
+        allow get: if isOwner(userId) && isValidId(zoneId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(zoneId) &&
+                         incoming().keys().hasAll(['userId', 'zoneNumber', 'name', 'groupKey', 'colorHex', 'active', 'xPercent', 'yPercent', 'widthPercent', 'heightPercent', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'zoneNumber', 'name', 'groupKey', 'colorHex', 'active', 'xPercent', 'yPercent', 'widthPercent', 'heightPercent', 'createdAt', 'updatedAt']) &&
+                         isValidSavedZoneConfig(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(zoneId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSavedZoneConfig(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['zoneNumber', 'name', 'groupKey', 'colorHex', 'active', 'xPercent', 'yPercent', 'widthPercent', 'heightPercent', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(zoneId);
+      }
+
+      // Subcollection: /users/{userId}/dialogues/{dialogueId}
+      match /dialogues/{dialogueId} {
+        allow get: if isOwner(userId) && isValidId(dialogueId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(dialogueId) &&
+                         incoming().keys().hasAll(['userId', 'gameTitle', 'translatedText', 'groupKey', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameTitle', 'originalText', 'translatedText', 'groupKey', 'createdAt', 'updatedAt']) &&
+                         isValidSavedDialogue(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(dialogueId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSavedDialogue(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['gameTitle', 'originalText', 'translatedText', 'groupKey', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(dialogueId);
+      }
+
+      // Subcollection: /users/{userId}/glossary/{termId}
+      match /glossary/{termId} {
+        allow get: if isOwner(userId) && isValidId(termId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(termId) &&
+                         incoming().keys().hasAll(['userId', 'sourceTerm', 'targetPersian', 'category', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sourceTerm', 'targetPersian', 'category', 'createdAt', 'updatedAt']) &&
+                         isValidSavedGlossaryTerm(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(termId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSavedGlossaryTerm(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sourceTerm', 'targetPersian', 'category', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(termId);
+      }
+    }
+  }
+}

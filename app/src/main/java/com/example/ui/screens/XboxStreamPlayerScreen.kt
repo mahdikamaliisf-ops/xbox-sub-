@@ -1,0 +1,675 @@
+package com.example.ui.screens
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import com.example.ui.components.SubtitlePackFileEditorDialog
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.ZoneGroup
+import com.example.ui.MainViewModel
+import com.example.ui.theme.AlertRed
+import com.example.ui.theme.LocalXboxThemeColors
+import com.example.ui.theme.toComposeFontFamily
+import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/**
+ * Experimental Stage 6: Built-in Immersive Fullscreen Landscape Xbox Remote Play / Cloud Gaming Player.
+ * Features:
+ *  - Persistent WebView cookie session for https://www.xbox.com/play (supports Xbox Cloud & Remote Play)
+ *  - Direct in-player frame capture (PixelCopy API 26+ with View.draw fallback) feeding XboxSub OCR
+ *    with ZERO MediaProjection permission popup
+ *  - Full XboxSub integration: Game Profiles, PS5 Subtitle Script, TV Forwarding, TTS, and Live Subtitles
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun XboxStreamPlayerScreen(
+    viewModel: MainViewModel,
+    onExitPlayer: () -> Unit
+) {
+    val palette = LocalXboxThemeColors.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val zones by viewModel.zones.collectAsStateWithLifecycle()
+    val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+    val isLiveOcrRunning by viewModel.isLiveOcrRunning.collectAsStateWithLifecycle()
+    val activeSubtitles by viewModel.activeSubtitlesByGroup.collectAsStateWithLifecycle()
+    val tvHubState by viewModel.tvHubState.collectAsStateWithLifecycle()
+    val scriptState by viewModel.subtitleScriptState.collectAsStateWithLifecycle()
+    val installedPacks by viewModel.installedGamePacks.collectAsStateWithLifecycle()
+    val activePackCues by viewModel.activePackCues.collectAsStateWithLifecycle()
+    val isImportingPack by viewModel.isImportingSubtitlePack.collectAsStateWithLifecycle()
+    val activeProfile = remember(gameProfiles, settings.activeGameProfileId) {
+        gameProfiles.firstOrNull { it.id == settings.activeGameProfileId }
+    }
+
+    var showHudBar by remember { mutableStateOf(true) }
+    var showZoneGuides by remember { mutableStateOf(false) }
+    var isEditingZones by remember { mutableStateOf(false) }
+    var showPackFileEditor by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    BackHandler {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            onExitPlayer()
+        }
+    }
+
+    // Lock immersive landscape & keep screen awake while inside built-in Xbox Player
+    DisposableEffect(activity) {
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val insetsController = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            activity?.requestedOrientation = prevOrientation
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            viewModel.setLiveOcrRunning(false)
+        }
+    }
+
+    // Direct in-player frame capture loop -> feeds XboxSubRuntimeHost without MediaProjection popup!
+    LaunchedEffect(isLiveOcrRunning, webViewRef, settings.ocrScanIntervalMs) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!isLiveOcrRunning) return@LaunchedEffect
+        while (isActive && isLiveOcrRunning) {
+            val interval = settings.ocrScanIntervalMs.coerceIn(50L, 400L)
+            val frame = captureWebViewBitmap(activity, wv)
+            if (frame != null) {
+                viewModel.processExternalPlayerBitmap(frame)
+            }
+            delay(interval)
+        }
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("xbox_fullscreen_player_root")
+        ) {
+            // 1. Embedded Xbox Play / Remote Play WebView
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        val wv = this
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        CookieManager.getInstance().apply {
+                            setAcceptCookie(true)
+                            setAcceptThirdPartyCookies(wv, true)
+                        }
+                        wv.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                request?.let { req ->
+                                    val origin = req.origin?.host?.lowercase().orEmpty()
+                                    val trusted = origin.endsWith("xbox.com") || origin.endsWith("microsoft.com")
+                                    if (trusted) {
+                                        req.grant(req.resources)
+                                    } else {
+                                        req.deny()
+                                    }
+                                }
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val uri = request?.url ?: return false
+                                return !uri.scheme.equals("https", ignoreCase = true)
+                            }
+                        }
+                        loadUrl("https://www.xbox.com/play")
+                        webViewRef = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 2. Optional OCR Zone Frame Preview & Interactive Drag/Resize Editor inside Player
+            if (showZoneGuides || isEditingZones) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val fullW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                    val fullH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+                    if (!isEditingZones) {
+                        ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                            zones.filter { it.isActive }.forEach { z ->
+                                val col = Color(z.group.defaultColorHex)
+                                drawRect(
+                                    color = col.copy(alpha = 0.78f),
+                                    topLeft = Offset(z.xPercent * size.width, z.yPercent * size.height),
+                                    size = Size(z.widthPercent * size.width, z.heightPercent * size.height),
+                                    style = Stroke(width = 3f)
+                                )
+                            }
+                        }
+                    } else {
+                        zones.filter { it.isActive }.forEach { z ->
+                            val col = Color(z.group.defaultColorHex)
+                            val boxW = (z.widthPercent * fullW).coerceAtLeast(64f)
+                            val boxH = (z.heightPercent * fullH).coerceAtLeast(42f)
+                            val boxX = (z.xPercent * fullW).coerceIn(0f, (fullW - boxW).coerceAtLeast(0f))
+                            val boxY = (z.yPercent * fullH).coerceIn(0f, (fullH - boxH).coerceAtLeast(0f))
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(boxX.roundToInt(), boxY.roundToInt()) }
+                                    .size(
+                                        width = with(density) { boxW.toDp() },
+                                        height = with(density) { boxH.toDp() }
+                                    )
+                                    .background(col.copy(alpha = 0.20f))
+                                    .border(2.dp, col)
+                                    .pointerInput(z.id, fullW, fullH) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            viewModel.updateZone(z.id) { cur ->
+                                                val nextX = (cur.xPercent + dragAmount.x / fullW)
+                                                    .coerceIn(0f, (1f - cur.widthPercent).coerceAtLeast(0f))
+                                                val nextY = (cur.yPercent + dragAmount.y / fullH)
+                                                    .coerceIn(0f, (1f - cur.heightPercent).coerceAtLeast(0f))
+                                                cur.copy(xPercent = nextX, yPercent = nextY)
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = "کادر ${z.group.titleFa}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .background(col)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                                // Bottom-end resize handle
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(26.dp)
+                                        .background(col, RoundedCornerShape(topStart = 8.dp))
+                                        .pointerInput(z.id, fullW, fullH) {
+                                            detectDragGestures { change, dragAmount ->
+                                                change.consume()
+                                                viewModel.updateZone(z.id) { cur ->
+                                                    val nextW = (cur.widthPercent + dragAmount.x / fullW)
+                                                        .coerceIn(0.12f, (1f - cur.xPercent).coerceAtLeast(0.12f))
+                                                    val nextH = (cur.heightPercent + dragAmount.y / fullH)
+                                                        .coerceIn(0.06f, (1f - cur.yPercent).coerceAtLeast(0.06f))
+                                                    cur.copy(widthPercent = nextW, heightPercent = nextH)
+                                                }
+                                            }
+                                        }
+                                )
+                            }
+                        }
+
+                        // Done editing pill
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(palette.accent)
+                                .clickable { isEditingZones = false }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "تایید و قفل کادرها ✓",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.Black
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Live Stabilized Persian Subtitle Overlay inside Player
+            val activeLines = activeSubtitles.entries
+                .filter { (grp, txt) -> txt.isNotBlank() && zones.any { it.group == grp && it.isActive } }
+                .joinToString("\n") { (grp, txt) ->
+                    if (grp == ZoneGroup.SUBTITLE) txt else "${grp.titleFa}: $txt"
+                }
+            if (settings.showTranslationOnPhone && activeLines.isNotBlank()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 24.dp, vertical = 18.dp)
+                        .widthIn(min = 240.dp, max = 680.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(settings.phoneBoxBgColorHex).copy(alpha = settings.phoneBoxBgOpacity))
+                        .border(1.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = activeLines,
+                        fontFamily = settings.phoneBoxFont.toComposeFontFamily(),
+                        fontSize = settings.phoneBoxFontSizeSp.sp,
+                        lineHeight = (settings.phoneBoxFontSizeSp * 1.45f).sp,
+                        color = Color(settings.phoneBoxTextColorHex),
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 4. Collapsible Top Gaming HUD
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AnimatedVisibility(visible = showHudBar) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xDD0B1220))
+                                .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            // Live Direct OCR Toggle
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isLiveOcrRunning) AlertRed else palette.accent)
+                                    .clickable { viewModel.setLiveOcrRunning(!isLiveOcrRunning) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("player_direct_ocr_toggle")
+                            ) {
+                                Icon(
+                                    if (isLiveOcrRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = "ترجمه مستقیم پلیر",
+                                    tint = if (isLiveOcrRunning) Color.White else Color.Black,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isLiveOcrRunning) "توقف OCR" else "شروع OCR مستقیم",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isLiveOcrRunning) Color.White else Color.Black
+                                )
+                            }
+
+                            // In-Player Subtitle Pack & Raw File Editor button
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.secondary.copy(alpha = 0.24f))
+                                    .border(1.dp, palette.secondary.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                                    .clickable { showPackFileEditor = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("player_open_file_editor_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.FolderOpen,
+                                    contentDescription = "ویرایش فایل‌ها و مخزن زیرنویس",
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "فایل‌ها",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (!showZoneGuides) {
+                                        showZoneGuides = true
+                                    } else if (!isEditingZones) {
+                                        isEditingZones = true
+                                    } else {
+                                        isEditingZones = false
+                                        showZoneGuides = false
+                                    }
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .testTag("player_zone_edit_toggle_btn")
+                            ) {
+                                Icon(
+                                    if (isEditingZones) Icons.Filled.Edit else Icons.Filled.CropFree,
+                                    contentDescription = "نمایش و ویرایش کادرهای OCR",
+                                    tint = when {
+                                        isEditingZones -> Color(0xFFFFB300)
+                                        showZoneGuides -> palette.accent
+                                        else -> Color.White
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.updateSettings { it.copy(showTranslationOnPhone = !it.showTranslationOnPhone) } },
+                                modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
+                                Icon(
+                                    if (settings.showTranslationOnPhone) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                    contentDescription = "نمایش زیرنویس",
+                                    tint = if (settings.showTranslationOnPhone) palette.secondary else Color.Gray,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.updateSettings { it.copy(ttsEnabled = !it.ttsEnabled) } },
+                                modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.RecordVoiceOver,
+                                    contentDescription = "خواندن صوتی",
+                                    tint = if (settings.ttsEnabled) Color(0xFFFFD600) else Color.Gray,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.toggleTvAutoConnect() },
+                                modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Tv,
+                                    contentDescription = "اتصال تلویزیون",
+                                    tint = if (tvHubState.httpConnected) palette.accent else Color.Gray,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            if (scriptState.isLoaded) {
+                                IconButton(
+                                    onClick = { viewModel.setSubtitleScriptEnabled(!scriptState.isEnabled) },
+                                    modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Subtitles,
+                                        contentDescription = "اسکریپت آماده",
+                                        tint = if (scriptState.isEnabled) palette.accent else Color.Gray,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { webViewRef?.reload() },
+                                modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "بارگذاری مجدد", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+
+                            IconButton(
+                                onClick = onExitPlayer,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .testTag("player_exit_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "خروج از پلیر", tint = AlertRed, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    // Compact HUD collapse/expand floating button
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC0B1220))
+                            .border(1.5.dp, palette.accent, CircleShape)
+                            .clickable { showHudBar = !showHudBar }
+                            .testTag("player_hud_toggle_btn")
+                    ) {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = "تنظیمات HUD پلیر",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Quick Game Profile Switcher inside HUD
+                AnimatedVisibility(visible = showHudBar) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xCC0B1220))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        gameProfiles.forEach { profile ->
+                            val selected = profile.id == settings.activeGameProfileId
+                            Text(
+                                text = if (profile.hasLinkedPack) "📦 ${profile.name}" else profile.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) Color.Black else Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) palette.accent else Color.White.copy(alpha = 0.14f))
+                                    .clickable { viewModel.applyGameProfile(profile.id) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. In-Player Files, Cues & Subtitle Packs Modal Editor (runs without stopping stream!)
+            if (showPackFileEditor) {
+                SubtitlePackFileEditorDialog(
+                    scriptState = scriptState,
+                    installedPacks = installedPacks,
+                    activeCues = activePackCues,
+                    activeProfile = activeProfile,
+                    isImportingPack = isImportingPack,
+                    onListRawFiles = { viewModel.listPackRawFiles(it) },
+                    onReadRawFile = { pid, path -> viewModel.readPackRawFile(pid, path) },
+                    onSaveRawFile = { pid, path, content -> viewModel.savePackRawFile(pid, path, content) },
+                    onDeleteRawFile = { pid, path -> viewModel.deletePackRawFile(pid, path) },
+                    onSaveEditedCues = { pid, updated -> viewModel.saveEditedPackCues(pid, updated) },
+                    onImportUri = { viewModel.importSubtitleScriptFromUri(it) },
+                    onActivatePack = { viewModel.activateGameSubtitlePack(it) },
+                    onDeletePack = { viewModel.deleteGameSubtitlePack(it) },
+                    onSelectPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
+                    onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
+                    onDismiss = { showPackFileEditor = false }
+                )
+            }
+        }
+    }
+}
+
+private suspend fun captureWebViewBitmap(activity: Activity?, webView: WebView): Bitmap? {
+    val w = webView.width
+    val h = webView.height
+    if (w < 64 || h < 64) return null
+
+    // Downscale slightly if > 1280px wide to keep 15-20 FPS OCR super light
+    val scale = if (w > 1280) 1280f / w.toFloat() else 1f
+    val outW = (w * scale).toInt().coerceAtLeast(64)
+    val outH = (h * scale).toInt().coerceAtLeast(64)
+    val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+
+    val window = activity?.window
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window != null) {
+        val location = IntArray(2)
+        webView.getLocationInWindow(location)
+        val srcRect = android.graphics.Rect(location[0], location[1], location[0] + w, location[1] + h)
+        val ok = suspendCancellableCoroutine<Boolean> { cont ->
+            try {
+                PixelCopy.request(
+                    window,
+                    srcRect,
+                    bmp,
+                    { result ->
+                        if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
+                    },
+                    Handler(Looper.getMainLooper())
+                )
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }
+        if (ok) return bmp
+    }
+
+    // Fallback to View software draw
+    return try {
+        val canvas = Canvas(bmp)
+        canvas.scale(scale, scale)
+        webView.draw(canvas)
+        bmp
+    } catch (_: Exception) {
+        bmp.recycle()
+        null
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

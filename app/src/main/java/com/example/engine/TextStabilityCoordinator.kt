@@ -1,0 +1,297 @@
+package com.example.engine
+
+import com.example.model.ZoneConfig
+import com.example.model.ZoneGroup
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+data class ZoneStabilityDecision(
+    val zoneId: Int,
+    val group: ZoneGroup,
+    val sequenceNumber: Long,
+    val normalizedText: String,
+    val contentHash: String,
+    val shouldTranslate: Boolean,
+    val shouldSpeak: Boolean,
+    val shouldClearOverlay: Boolean
+)
+
+/**
+ * TranslaCat-inspired OCR stability & deduplication coordinator:
+ * - Non-blocking backpressure guard for camera/screen capture frames
+ * - Deterministic state-stable hashing (`contentHash`) across canonicalized OCR output
+ * - Configurable debouncing (`debounceMs`) + 2-frame consensus to lock out transient flicker
+ * - Suppresses identical/1-char jitter across frames so active translations never flicker or re-translate
+ * - Transient hold (200ms..4000ms) so brief frame drops keep current subtitle alive
+ * - Allows TTS on ZoneGroup.SUBTITLE and ZoneGroup.FREE while keeping GUIDE/OBJECTIVE silent
+ */
+class TextStabilityCoordinator {
+
+    private data class ZoneTrackState(
+        var activeContentHash: String? = null,
+        var activeCanonicalText: String? = null,
+        var activeRawText: String? = null,
+        var missingSinceMs: Long? = null,
+        var lastSequenceSent: Long = 0L,
+        var pendingContentHash: String? = null,
+        var pendingCanonicalText: String? = null,
+        var pendingRawText: String? = null,
+        var pendingFirstSeenMs: Long = 0L,
+        var pendingCount: Int = 0
+    )
+
+    private val sequenceGenerator = AtomicLong(1L)
+    private val isFrameBusy = AtomicBoolean(false)
+    private val zoneStates = ConcurrentHashMap<Int, ZoneTrackState>()
+
+    fun isFrameSlotBusy(): Boolean = isFrameBusy.get()
+
+    fun tryAcquireFrameSlot(): Boolean = isFrameBusy.compareAndSet(false, true)
+
+    fun releaseFrameSlot() {
+        isFrameBusy.set(false)
+    }
+
+    fun getActiveHash(zoneId: Int): String? = zoneStates[zoneId]?.activeContentHash
+
+    /**
+     * Clears the committed active hash for a single zone (for example when a network/translation
+     * error occurred) so the very next OCR frame automatically retries translating it.
+     */
+    fun invalidateZone(zoneId: Int) {
+        zoneStates[zoneId]?.let { st ->
+            st.activeContentHash = null
+            st.activeCanonicalText = null
+            st.activeRawText = null
+            st.missingSinceMs = null
+        }
+    }
+
+    fun evaluateZoneObservation(
+        zone: ZoneConfig,
+        filteredText: String?,
+        transientHoldMs: Long,
+        globalTtsEnabled: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+        requireConsensus: Boolean = false,
+        debounceMs: Long = 0L
+    ): ZoneStabilityDecision? {
+        val state = zoneStates.getOrPut(zone.id) { ZoneTrackState() }
+        val clean = filteredText?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (clean == null) {
+            state.pendingContentHash = null
+            state.pendingCanonicalText = null
+            state.pendingRawText = null
+            state.pendingFirstSeenMs = 0L
+            state.pendingCount = 0
+            if (state.activeCanonicalText != null) {
+                val startedMissing = state.missingSinceMs
+                if (startedMissing == null) {
+                    state.missingSinceMs = nowMs
+                    return null
+                }
+                val holdWindow = transientHoldMs.coerceIn(200L, 4000L)
+                if ((nowMs - startedMissing) >= holdWindow) {
+                    state.activeContentHash = null
+                    state.activeCanonicalText = null
+                    state.activeRawText = null
+                    state.missingSinceMs = null
+                    val seq = sequenceGenerator.getAndIncrement()
+                    state.lastSequenceSent = seq
+                    return ZoneStabilityDecision(
+                        zoneId = zone.id,
+                        group = zone.group,
+                        sequenceNumber = seq,
+                        normalizedText = "",
+                        contentHash = "",
+                        shouldTranslate = false,
+                        shouldSpeak = false,
+                        shouldClearOverlay = true
+                    )
+                }
+            }
+            return null
+        }
+
+        // Text is present; cancel any transient disappearance timer
+        state.missingSinceMs = null
+        val canonical = canonicalizeForComparison(clean)
+        val contentHash = computeContentHash(canonical)
+        val prevHash = state.activeContentHash
+        val prevCanonical = state.activeCanonicalText
+
+        if (prevHash != null && (prevHash == contentHash ||
+                (prevCanonical != null && isEquivalentText(prevCanonical, canonical)))
+        ) {
+            state.pendingContentHash = null
+            state.pendingCanonicalText = null
+            state.pendingRawText = null
+            state.pendingFirstSeenMs = 0L
+            state.pendingCount = 0
+            // Identical hash or 1-char OCR jitter while still on screen -> keep existing translation locked
+            return null
+        }
+
+        val clampedDebounce = debounceMs.coerceIn(0L, 2000L)
+        val isTinyFragmentOverLongActive = prevCanonical != null &&
+            prevCanonical.length >= 12 &&
+            canonical.length <= 5 &&
+            !canonical.contains(' ')
+
+        // At high scan rates (15-20 FPS), progressive typewriter/fade-in subtitles grow character-by-character
+        // ("Hello" -> "Hello, how" -> "Hello, how are you?"). Coalesce strict prefix growth briefly (~110ms)
+        // so we emit one clean final sentence instead of 5 partial bursts, while distinct new sentences fire immediately.
+        val isProgressiveGrowth = prevCanonical != null &&
+            prevCanonical.length >= 4 &&
+            canonical.length > prevCanonical.length &&
+            canonical.startsWith(prevCanonical)
+
+        val effectiveDebounce = if (isProgressiveGrowth) maxOf(clampedDebounce, 110L) else clampedDebounce
+        val needsBuffering = requireConsensus || effectiveDebounce > 0L || isTinyFragmentOverLongActive
+
+        val committedRaw: String
+        val committedCanonical: String
+        val committedHash: String
+        if (needsBuffering) {
+            val prevPendingHash = state.pendingContentHash
+            val prevPendingCanon = state.pendingCanonicalText
+            val matchesPending = prevPendingHash != null && (
+                prevPendingHash == contentHash ||
+                    (prevPendingCanon != null && isEquivalentText(prevPendingCanon, canonical))
+                )
+            val isExtendingPending = prevPendingCanon != null &&
+                prevPendingCanon.length >= 4 &&
+                canonical.length > prevPendingCanon.length &&
+                canonical.startsWith(prevPendingCanon)
+
+            if (matchesPending) {
+                state.pendingCount += 1
+                state.pendingRawText = clean
+                val consensusMet = !requireConsensus || state.pendingCount >= 2
+                val debounceElapsed = (nowMs - state.pendingFirstSeenMs) >= effectiveDebounce
+                if (!consensusMet || !debounceElapsed) {
+                    return null
+                }
+                committedRaw = state.pendingRawText ?: clean
+                committedCanonical = state.pendingCanonicalText ?: canonical
+                committedHash = state.pendingContentHash ?: contentHash
+            } else if (isExtendingPending) {
+                // Still typing/fading in: advance pending buffer and wait briefly for sentence completion
+                state.pendingContentHash = contentHash
+                state.pendingCanonicalText = canonical
+                state.pendingRawText = clean
+                state.pendingFirstSeenMs = nowMs
+                state.pendingCount = 1
+                return null
+            } else {
+                state.pendingContentHash = contentHash
+                state.pendingCanonicalText = canonical
+                state.pendingRawText = clean
+                state.pendingFirstSeenMs = nowMs
+                state.pendingCount = 1
+                return null
+            }
+        } else {
+            committedRaw = clean
+            committedCanonical = canonical
+            committedHash = contentHash
+        }
+
+        state.pendingContentHash = null
+        state.pendingCanonicalText = null
+        state.pendingRawText = null
+        state.pendingFirstSeenMs = 0L
+        state.pendingCount = 0
+        state.activeContentHash = committedHash
+        state.activeCanonicalText = committedCanonical
+        state.activeRawText = committedRaw
+        val seq = sequenceGenerator.getAndIncrement()
+        state.lastSequenceSent = seq
+
+        // Allow TTS on SUBTITLE and FREE zones (keeps GUIDE / OBJECTIVE silent to prevent HUD chatter)
+        val allowTts = globalTtsEnabled &&
+            zone.ttsEnabled &&
+            (zone.group == ZoneGroup.SUBTITLE || zone.group == ZoneGroup.FREE)
+
+        return ZoneStabilityDecision(
+            zoneId = zone.id,
+            group = zone.group,
+            sequenceNumber = seq,
+            normalizedText = committedRaw,
+            contentHash = committedHash,
+            shouldTranslate = true,
+            shouldSpeak = allowTts,
+            shouldClearOverlay = false
+        )
+    }
+
+    fun resetAll() {
+        zoneStates.clear()
+        isFrameBusy.set(false)
+    }
+
+    fun nextManualSequence(): Long = sequenceGenerator.getAndIncrement()
+
+    companion object {
+        fun canonicalizeForComparison(text: String): String {
+            return text.lowercase()
+                .replace(Regex("[^\\p{L}\\p{Nd}\\s']"), " ")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+        }
+
+        fun computeContentHash(canonical: String): String {
+            val normalized = stripLeadingSingleCharNoise(canonical)
+            if (normalized.isEmpty()) return ""
+            val md = MessageDigest.getInstance("SHA-256")
+            return md.digest(normalized.toByteArray(Charsets.UTF_8))
+                .take(8)
+                .joinToString("") { "%02x".format(it) }
+        }
+
+        private fun stripLeadingSingleCharNoise(canonical: String): String {
+            return canonical.replace(Regex("^[qo0cx]\\s+(?=[a-z0-9]{3,})"), "").trim()
+        }
+
+        fun isEquivalentText(a: String, b: String): Boolean {
+            if (a == b) return true
+            if (a.isEmpty() || b.isEmpty()) return false
+            val normA = stripLeadingSingleCharNoise(a)
+            val normB = stripLeadingSingleCharNoise(b)
+            if (normA == normB && normA.isNotEmpty()) return true
+            val maxLen = maxOf(normA.length, normB.length)
+            if (kotlin.math.abs(normA.length - normB.length) > 3) return false
+            // Tolerate small 1-character OCR flicker on labels/sentences >= 5 chars
+            if (maxLen >= 5) {
+                val dist = boundedLevenshtein(normA, normB, limit = 2)
+                return dist <= 1
+            }
+            return false
+        }
+
+        private fun boundedLevenshtein(s1: String, s2: String, limit: Int): Int {
+            val n = s1.length
+            val m = s2.length
+            if (kotlin.math.abs(n - m) > limit) return limit + 1
+            var prev = IntArray(m + 1) { it }
+            var curr = IntArray(m + 1)
+            for (i in 1..n) {
+                curr[0] = i
+                var rowMin = curr[0]
+                for (j in 1..m) {
+                    val cost = if (s1[i - 1] == s2[j - 1]) 0 else 1
+                    curr[j] = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                    if (curr[j] < rowMin) rowMin = curr[j]
+                }
+                if (rowMin > limit) return limit + 1
+                val tmp = prev
+                prev = curr
+                curr = tmp
+            }
+            return prev[m]
+        }
+    }
+}

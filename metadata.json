@@ -1,0 +1,6 @@
+{
+  "name": "XboxSub",
+  "description": "مترجم هوشمند و زیرنویس زنده بازی‌ها برای تلویزیون، کنسول و موبایل با پشتیبانی از صدا و اورلی سریع",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

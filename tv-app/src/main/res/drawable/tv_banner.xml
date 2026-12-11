@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background Gradient -->
+    <path
+        android:fillColor="#0A1118"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#0E1924"
+        android:pathData="M0,0h320v90h-320z" />
+
+    <!-- Neon Accent Glow Lines -->
+    <path
+        android:strokeColor="#107C10"
+        android:strokeWidth="3"
+        android:pathData="M0,178h320" />
+    <path
+        android:strokeColor="#00FF66"
+        android:strokeWidth="1.5"
+        android:pathData="M0,177h320" />
+
+    <!-- Xbox Sphere Circle -->
+    <path
+        android:fillColor="#107C10"
+        android:pathData="M160,70m-36,0a36,36 0 1,0 72,0a36,36 0 1,0 -72,0" />
+    <path
+        android:fillColor="#00FF66"
+        android:pathData="M160,70m-30,0a30,30 0 1,0 60,0a30,30 0 1,0 -60,0" />
+
+    <!-- Xbox X Cutout -->
+    <path
+        android:fillColor="#0A1118"
+        android:pathData="M148,56 C152,62 156,68 160,72 C164,68 168,62 172,56 C176,57 180,60 182,64 C176,68 170,73 166,76 C171,80 178,85 184,89 C181,93 177,96 172,98 C168,91 164,84 160,80 C156,84 152,91 148,98 C143,96 139,93 136,89 C142,85 149,80 154,76 C150,73 144,68 138,64 C140,60 144,57 148,56 Z" />
+
+    <!-- Subtitle indicator badge -->
+    <path
+        android:fillColor="#FFD600"
+        android:pathData="M120,126h80v14h-80z" />
+    <path
+        android:fillColor="#0A1118"
+        android:pathData="M124,129h72v8h-72z" />
+</vector>

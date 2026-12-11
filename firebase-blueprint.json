@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated XboxSub user profile, theme, and TV preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Display name from Google Sign-In" },
+        "email": { "type": "string", "description": "User email address (optional PII inside user doc)" },
+        "selectedTheme": { "type": "string", "description": "Selected XboxSub gaming theme name" },
+        "preferredTvIp": { "type": "string", "description": "Last connected Android TV IP" },
+        "voiceGender": { "type": "string", "description": "Preferred Persian TTS voice gender" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "selectedTheme", "preferredTvIp", "voiceGender", "createdAt", "updatedAt"]
+    },
+    "SavedZoneConfig": {
+      "title": "SavedZoneConfig",
+      "description": "Saved translation zone coordinates and priority settings",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "zoneNumber": { "type": "integer", "description": "Zone slot 1 to 4" },
+        "name": { "type": "string", "description": "Zone title" },
+        "groupKey": { "type": "string", "description": "Group key: subtitle, guide, objective, or free" },
+        "colorHex": { "type": "integer", "description": "ARGB hex color" },
+        "active": { "type": "boolean", "description": "Whether zone is active" },
+        "xPercent": { "type": "number", "description": "Normalized X coordinate 0..1" },
+        "yPercent": { "type": "number", "description": "Normalized Y coordinate 0..1" },
+        "widthPercent": { "type": "number", "description": "Normalized width 0..1" },
+        "heightPercent": { "type": "number", "description": "Normalized height 0..1" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "zoneNumber", "name", "groupKey", "colorHex", "active", "xPercent", "yPercent", "widthPercent", "heightPercent", "createdAt", "updatedAt"]
+    },
+    "SavedDialogue": {
+      "title": "SavedDialogue",
+      "description": "Translated gaming dialogue saved in history grouped by game name",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "gameTitle": { "type": "string", "description": "Name of the game" },
+        "originalText": { "type": "string", "description": "Optional English source text if user permitted" },
+        "translatedText": { "type": "string", "description": "Persian translated text" },
+        "groupKey": { "type": "string", "description": "Zone group key: subtitle, guide, objective, free" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "gameTitle", "translatedText", "groupKey", "createdAt", "updatedAt"]
+    },
+    "SavedGlossaryTerm": {
+      "title": "SavedGlossaryTerm",
+      "description": "Custom user gaming glossary term for accurate translation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sourceTerm": { "type": "string" },
+        "targetPersian": { "type": "string" },
+        "category": { "type": "string", "enum": ["CHARACTER", "LOCATION", "ITEM", "QUEST", "GENERAL"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sourceTerm", "targetPersian", "category", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile and settings"
+    },
+    "/users/{userId}/zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/SavedZoneConfig" },
+      "description": "User's calibrated 4 translation zones"
+    },
+    "/users/{userId}/dialogues/{dialogueId}": {
+      "schema": { "$ref": "#/entities/SavedDialogue" },
+      "description": "User's game-categorized translation history"
+    },
+    "/users/{userId}/glossary/{termId}": {
+      "schema": { "$ref": "#/entities/SavedGlossaryTerm" },
+      "description": "User's custom gaming glossary terms"
+    }
+  }
+}

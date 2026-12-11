@@ -1,0 +1,395 @@
+package com.aistudio.xboxsub.tv
+
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.BindException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+
+data class HttpResponsePayload(
+    val statusCode: Int,
+    val statusText: String,
+    val bodyJson: String
+)
+
+object TvHttpServer {
+    private const val TAG = "TvHttpServer"
+    private const val PROTOCOL_VERSION = 1
+    const val APP_VERSION_NAME = "2.4.0"
+    const val APP_VERSION_CODE = 6
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var acceptJob: Job? = null
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var manuallyStopped: Boolean = false
+
+    @Volatile
+    var boundPort: Int = TvPreferencesStore.DEFAULT_HTTP_PORT
+        private set
+
+    fun isRunning(): Boolean =
+        acceptJob?.isActive == true && serverSocket?.isClosed == false && !manuallyStopped
+
+    fun start(port: Int = TvPreferencesStore.DEFAULT_HTTP_PORT, onStateChange: (TvConnectionState) -> Unit) {
+        if (acceptJob?.isActive == true && boundPort == port && serverSocket?.isClosed == false && !manuallyStopped) {
+            return
+        }
+        stop()
+        manuallyStopped = false
+
+        acceptJob = scope.launch {
+            while (isActive && !manuallyStopped) {
+                var ss: ServerSocket? = null
+                var lastError: Exception? = null
+                for (attempt in 1..4) {
+                    try {
+                        val candidate = ServerSocket()
+                        candidate.reuseAddress = true
+                        candidate.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), 64)
+                        ss = candidate
+                        break
+                    } catch (e: BindException) {
+                        lastError = e
+                        Log.w(TAG, "Bind attempt $attempt on port $port failed: ${e.message}")
+                        delay(350L)
+                    } catch (e: Exception) {
+                        lastError = e
+                        delay(350L)
+                    }
+                }
+
+                if (ss == null) {
+                    if (isActive && !manuallyStopped) {
+                        Log.e(TAG, "HTTP server bind error on port $port: ${lastError?.message}")
+                        onStateChange(TvConnectionState.ERROR)
+                        delay(2_000L)
+                        continue
+                    } else {
+                        return@launch
+                    }
+                }
+
+                try {
+                    serverSocket = ss
+                    boundPort = ss.localPort
+                    onStateChange(TvConnectionState.LISTENING)
+                    Log.i(TAG, "XboxSub TV HTTP Server listening on 0.0.0.0:$boundPort")
+
+                    while (isActive && !manuallyStopped && !ss.isClosed) {
+                        val client = ss.accept()
+                        launch {
+                            handleSocket(client)
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (isActive && !manuallyStopped) {
+                        Log.w(TAG, "HTTP server socket interrupted on port $port (${e.message}), auto-restarting...")
+                        runCatching { ss.close() }
+                        serverSocket = null
+                        delay(600L)
+                    }
+                } finally {
+                    if (serverSocket === ss) {
+                        runCatching { ss.close() }
+                        serverSocket = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        manuallyStopped = true
+        acceptJob?.cancel()
+        acceptJob = null
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {}
+        serverSocket = null
+    }
+
+    private fun handleSocket(socket: Socket) {
+        try {
+            socket.soTimeout = 5000
+            runCatching { socket.tcpNoDelay = true }
+            val input = BufferedInputStream(socket.getInputStream())
+            val request = readHttpRequest(input)
+            val response = if (request == null) {
+                HttpResponsePayload(400, "Bad Request", JSONObject().apply {
+                    put("ok", false)
+                    put("error", "malformed_http_request")
+                }.toString())
+            } else {
+                routeRequest(request.first, request.second, request.third)
+            }
+
+            val isHead = request?.first.equals("HEAD", ignoreCase = true)
+            val bodyBytes = response.bodyJson.toByteArray(Charsets.UTF_8)
+            val headers = buildString {
+                append("HTTP/1.1 ${response.statusCode} ${response.statusText}\r\n")
+                append("Content-Type: application/json; charset=utf-8\r\n")
+                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Connection: close\r\n")
+                append("X-XboxSub-Protocol: $PROTOCOL_VERSION\r\n")
+                append("\r\n")
+            }
+            val out = socket.getOutputStream()
+            out.write(headers.toByteArray(Charsets.US_ASCII))
+            if (!isHead) {
+                out.write(bodyBytes)
+            }
+            out.flush()
+        } catch (e: Exception) {
+            Log.w(TAG, "Socket handling failed: ${e.message}")
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun normalizeHttpPath(rawTarget: String): String {
+        val extracted = try {
+            if (rawTarget.startsWith("http://", ignoreCase = true) || rawTarget.startsWith("https://", ignoreCase = true)) {
+                URI(rawTarget).path ?: "/"
+            } else {
+                rawTarget.substringBefore("?")
+            }
+        } catch (_: Exception) {
+            rawTarget.substringBefore("?")
+        }
+        val collapsed = extracted.trim()
+            .replace(Regex("/+"), "/")
+            .trimEnd('/')
+            .lowercase()
+        val withoutApiPrefix = when {
+            collapsed == "/api" -> "/"
+            collapsed.startsWith("/api/") -> collapsed.removePrefix("/api")
+            else -> collapsed
+        }
+        return if (withoutApiPrefix.isEmpty()) "/" else withoutApiPrefix
+    }
+
+    /**
+     * Reads HTTP request line, headers, and optional Content-Length body.
+     */
+    fun readHttpRequest(input: InputStream): Triple<String, String, String>? {
+        val headerBuffer = ByteArrayOutputStream()
+        var prev3 = 0
+        var prev2 = 0
+        var prev1 = 0
+        var count = 0
+        while (count < 16384) {
+            val b = input.read()
+            if (b == -1) break
+            headerBuffer.write(b)
+            count++
+            if ((prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) ||
+                (prev1 == '\n'.code && b == '\n'.code)
+            ) {
+                break
+            }
+            prev3 = prev2
+            prev2 = prev1
+            prev1 = b
+        }
+
+        val headerText = headerBuffer.toString(Charsets.UTF_8.name())
+        if (headerText.isBlank()) return null
+
+        val lines = headerText.split(Regex("\\r?\\n"))
+        val requestLine = lines.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+        val parts = requestLine.split(Regex("\\s+"))
+        if (parts.size < 2) return null
+
+        val method = parts[0].uppercase()
+        val rawPath = normalizeHttpPath(parts[1])
+
+        var contentLength = 0
+        for (line in lines.drop(1)) {
+            val idx = line.indexOf(':')
+            if (idx > 0) {
+                val name = line.substring(0, idx).trim()
+                val value = line.substring(idx + 1).trim()
+                if (name.equals("Content-Length", ignoreCase = true)) {
+                    contentLength = value.toIntOrNull()?.coerceIn(0, 1024 * 256) ?: 0
+                }
+            }
+        }
+
+        val body = if (contentLength > 0) {
+            val bytes = ByteArray(contentLength)
+            var totalRead = 0
+            while (totalRead < contentLength) {
+                val n = input.read(bytes, totalRead, contentLength - totalRead)
+                if (n <= 0) break
+                totalRead += n
+            }
+            String(bytes, 0, totalRead, Charsets.UTF_8)
+        } else ""
+
+        return Triple(method, rawPath, body)
+    }
+
+    /**
+     * Pure HTTP router for both live server sockets and unit/parser testing.
+     */
+    fun routeRequest(method: String, rawPath: String, body: String): HttpResponsePayload {
+        val normalizedMethod = method.trim().uppercase()
+        val path = normalizeHttpPath(rawPath)
+        return try {
+            when {
+                (normalizedMethod == "GET" || normalizedMethod == "HEAD") &&
+                    (path == "/ping" || path == "/" || path == "/status" || path == "/health") -> {
+                    val modelLabel = Build.MODEL?.takeIf { it.isNotBlank() }?.let { "XboxSub TV ($it)" } ?: "XboxSub TV"
+                    val json = JSONObject().apply {
+                        put("ok", true)
+                        put("app", "XboxSub-TV")
+                        put("packageName", "com.aistudio.xboxsub.tv")
+                        put("deviceName", modelLabel)
+                        put("protocolVersion", PROTOCOL_VERSION)
+                        put("version", APP_VERSION_NAME)
+                        put("versionName", APP_VERSION_NAME)
+                        put("versionCode", APP_VERSION_CODE)
+                        put("port", boundPort)
+                        put("themePreset", TvReceiverManager.themePreset.value.id)
+                        put("overlayRunning", TvReceiverManager.isOverlayServiceRunning.value)
+                        put("activeGroups", JSONArray(TvReceiverManager.activeSubtitles.value.keys.map { it.id }))
+                        put("timestamp", System.currentTimeMillis())
+                    }
+                    HttpResponsePayload(200, "OK", json.toString())
+                }
+
+                (normalizedMethod == "GET" || normalizedMethod == "HEAD") && path == "/version" -> {
+                    val json = JSONObject().apply {
+                        put("ok", true)
+                        put("app", "XboxSub-TV")
+                        put("packageName", "com.aistudio.xboxsub.tv")
+                        put("version", APP_VERSION_NAME)
+                        put("versionName", APP_VERSION_NAME)
+                        put("versionCode", APP_VERSION_CODE)
+                        put("protocolVersion", PROTOCOL_VERSION)
+                    }
+                    HttpResponsePayload(200, "OK", json.toString())
+                }
+
+                normalizedMethod == "POST" && path == "/overlay" -> {
+                    val json = JSONObject(body)
+                    val group = TvGroupType.fromId(json.optString("group", "SUBTITLE"))
+                    val text = json.optString("text", "")
+                    val seq = json.optLong("sequence", 0L)
+                    val ttlMs = if (json.has("ttlMs")) json.optLong("ttlMs") else null
+                    val isTest = json.optBoolean("isTest", false)
+                    val res = TvReceiverManager.handleIncomingOverlay(
+                        group = group,
+                        text = text,
+                        sequence = seq,
+                        ttlMs = ttlMs,
+                        isTest = isTest
+                    )
+                    HttpResponsePayload(200, "OK", res.toString())
+                }
+
+                normalizedMethod == "POST" && path == "/clear" -> {
+                    val groupRaw = if (body.isNotBlank()) {
+                        JSONObject(body).optString("group", "ALL")
+                    } else "ALL"
+
+                    if (groupRaw.equals("ALL", ignoreCase = true)) {
+                        TvReceiverManager.clearAllSubtitles()
+                    } else {
+                        TvReceiverManager.clearGroup(TvGroupType.fromId(groupRaw))
+                    }
+                    HttpResponsePayload(200, "OK", JSONObject().apply {
+                        put("ok", true)
+                        put("cleared", groupRaw)
+                    }.toString())
+                }
+
+                (normalizedMethod == "POST" || normalizedMethod == "GET") && path == "/heartbeat" -> {
+                    val res = TvReceiverManager.recordHeartbeat()
+                    HttpResponsePayload(200, "OK", res.toString())
+                }
+
+                (normalizedMethod == "GET" || normalizedMethod == "HEAD") && path == "/settings" -> {
+                    val groupsArr = JSONArray()
+                    TvGroupType.entries.forEach { g ->
+                        val cfg = TvReceiverManager.groupConfigs.value[g] ?: TvGroupStyleConfig.defaultFor(g)
+                        groupsArr.put(cfg.toJson())
+                    }
+                    HttpResponsePayload(200, "OK", JSONObject().apply {
+                        put("ok", true)
+                        put("themePreset", TvReceiverManager.themePreset.value.id)
+                        put("overlayRunning", TvReceiverManager.isOverlayServiceRunning.value)
+                        put("groups", groupsArr)
+                    }.toString())
+                }
+
+                normalizedMethod == "POST" && path == "/settings" -> {
+                    val json = JSONObject(body)
+                    val res = TvReceiverManager.applyRemoteSettings(json)
+                    val code = if (res.optBoolean("ok")) 200 else 400
+                    HttpResponsePayload(code, if (code == 200) "OK" else "Bad Request", res.toString())
+                }
+
+                (normalizedMethod == "POST" || normalizedMethod == "GET") &&
+                    (path == "/launch" || path == "/overlay/start") -> {
+                    val forceStart = if (body.isNotBlank()) {
+                        runCatching { JSONObject(body).optBoolean("forceStartOverlay", true) }.getOrDefault(true)
+                    } else {
+                        true
+                    }
+                    if (forceStart) {
+                        (TvReceiverManager.onForceOverlayStartRequested ?: TvReceiverManager.onLaunchRequested)?.invoke()
+                    } else {
+                        TvReceiverManager.onLaunchRequested?.invoke()
+                    }
+                    HttpResponsePayload(200, "OK", JSONObject().apply {
+                        put("ok", true)
+                        put("launched", true)
+                        put("forceStartOverlay", forceStart)
+                        put("overlayRunning", TvReceiverManager.isOverlayServiceRunning.value)
+                    }.toString())
+                }
+
+                (normalizedMethod == "POST" || normalizedMethod == "GET") && path == "/overlay/stop" -> {
+                    TvReceiverManager.onOverlayStopRequested?.invoke()
+                    HttpResponsePayload(200, "OK", JSONObject().apply {
+                        put("ok", true)
+                        put("overlayRunning", false)
+                    }.toString())
+                }
+
+                else -> {
+                    HttpResponsePayload(404, "Not Found", JSONObject().apply {
+                        put("ok", false)
+                        put("error", "endpoint_not_found")
+                        put("path", path)
+                    }.toString())
+                }
+            }
+        } catch (e: Exception) {
+            HttpResponsePayload(400, "Bad Request", JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "invalid_json")
+            }.toString())
+        }
+    }
+}
