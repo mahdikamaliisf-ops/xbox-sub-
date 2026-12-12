@@ -5,18 +5,20 @@
 **مترجم زنده، هوشمند و چندمنظوره بازی‌های کنسولی و ابری (Xbox / PS5 / PC)**  
 با موتور OCR نسل ۳ (زیرنویس‌های سفید بدون حاشیه و صحنه‌های شلوغ)، همگام‌سازی تطبیقی زیرنویس‌های فارسی‌ساز، گوینده عصبی آفلاین فارسی و اپلیکیشن اختصاصی **Android TV Overlay**
 
-![Latest Release](https://img.shields.io/badge/Release-v3.0.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)
+[![Download Latest APK](https://img.shields.io/badge/⬇️_دانلود_آخرین_نسخه_APK-v3.0.0-00C853?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
+[![All Releases](https://img.shields.io/badge/📦_همه_نسخه‌ها_و_تغییرات-v1.0.0_→_v3.0.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)](../../releases)
+
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
 ![Android TV](https://img.shields.io/badge/Android%20TV-HDMI%20Overlay%20v2.4.0-00D26A?style=for-the-badge&logo=android&logoColor=white)
 ![Developer](https://img.shields.io/badge/Developer-Mahdi%20Kamali-00E5FF?style=for-the-badge)
 
+[دانلود آخرین نسخه](../../releases/latest) •
 [معرفی امکانات](#-امکانات-کلیدی) •
 [نسخه‌ها و انتشارها](#-نسخهها-و-انتشارها-github-releases) •
 [معماری پروژه](#%EF%B8%8F-معماری-دوماژوله-موبایل--تلویزیون) •
 [کتابخانه ۸ بازی](#-کتابخانه-۸-بازی-و-فروشگاه-زیرنویس) •
-[ساخت و اجرا](#-نحوه-ساخت-و-نصب-build) •
-[تست‌ها](#-تستهای-خودکار)
+[ساخت و اجرا](#-نحوه-ساخت-و-نصب-build)
 
 </div>
 
@@ -132,14 +134,16 @@ XboxSub/
 | **`v2.0.0`** | `2.0.0` (کد `2`) | `2.0.0` (کد `2`) | API 24 (7.0+) | ماژول Android TV HDMI Overlay، نصب بی‌سیم ADB، سرور HTTP محلی و پلیر داخلی Xbox | [یادداشت v2.0.0](./docs/releases/v2.0.0.md) |
 | **`v1.0.0`** | `1.0.0` (کد `1`) | — | API 24 (7.0+) | نسخه پایه: OCR زنده صفحه/دوربین، پنجره شناور فارسی، واژه‌نامه Room و ترجمه ترکیبی | [یادداشت v1.0.0](./docs/releases/v1.0.0.md) |
 
-### 🚀 نحوه ساخت و انتشار خودکار در تب Releases گیت‌هاب
-پس از Push کردن پروژه به گیت‌هاب، دو روش کاملاً خودکار دارید:
-1. **انتشار یک‌جای همه نسخه‌ها (`v1.0.0` تا `v3.0.0`) با یک کلیک:** در گیت‌هاب وارد تب **Actions** شوید، ورک‌فلوی **`Sync All Historical Releases (v1.0.0 → v3.0.0)`** را انتخاب و **Run workflow** را بزنید. تمامی ۷ نسخه با متن کامل فارسی و فایل‌های APK آخرین نسخه به‌صورت خودکار در بخش **Releases** ساخته می‌شوند.
-2. **انتشار نسخه‌های آینده با تگ Git:** کافیست تگ جدید بسازید و پوش کنید تا ورک‌فلوی `Build & Publish GitHub Release` تست‌ها را اجرا کند، هر دو APK موبایل و تلویزیون را بسازد و همراه با `SHA256SUMS.txt` منتشر نماید:
-   ```bash
-   git tag -a v3.0.0 -m "Release v3.0.0"
-   git push origin v3.0.0
-   ```
+### 🚀 نحوه انتشار خودکار در بخش Releases گیت‌هاب و دانلود مستقیم APKها
+- **انتشار کاملاً خودکار پس از Push:** به‌محض ارسال (Push) پروژه به شاخه `main` یا `master` گیت‌هاب، ورک‌فلوی **`Auto-Publish GitHub Releases & APKs (v1.0.0 → v3.0.0)`** به‌صورت خودکار اجرا می‌شود:
+  1. ابتدا در کمتر از ۱۰ ثانیه تمام ۷ نسخه (`v1.0.0` تا `v3.0.0`) با توضیحات و مشخصات کامل فارسی در بخش **Releases** گیت‌هاب ساخته می‌شوند.
+  2. سپس فایل‌های **`XboxSub-Phone-v3.0.0.apk`**، **`XboxSub-TV-v2.4.0.apk`** و **`SHA256SUMS.txt`** بیلد شده و به‌عنوان فایل قابل دانلود مستقیم به ریلیز `v3.0.0` ضمیمه می‌شوند.
+- **نکته مهم در تنظیمات مخزن گیت‌هاب (فقط یک بار):** اگر قبلاً بخش Actions روی حالت محدود بوده، در گیت‌هاب به مسیر `Settings → Actions → General → Workflow permissions` بروید و گزینه **Read and write permissions** را فعال و Save کنید.
+- **انتشار نسخه‌های آینده با تگ Git:**
+  ```bash
+  git tag -a v3.1.0 -m "Release v3.1.0"
+  git push origin v3.1.0
+  ```
 
 ---
 
