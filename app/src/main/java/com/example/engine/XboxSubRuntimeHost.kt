@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Process-scoped runtime host that keeps ScreenCapture OCR, translation, floating overlay bridges,
@@ -100,6 +101,15 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
     private val _ttsDiagnosticMessage = MutableStateFlow("")
     val ttsDiagnosticMessage: StateFlow<String> = _ttsDiagnosticMessage.asStateFlow()
+
+    private val _remoteCatalogItems = MutableStateFlow<List<RemoteGamePackCatalogItem>>(emptyList())
+    val remoteCatalogItems: StateFlow<List<RemoteGamePackCatalogItem>> = _remoteCatalogItems.asStateFlow()
+
+    private val _isStoreBusy = MutableStateFlow(false)
+    val isStoreBusy: StateFlow<Boolean> = _isStoreBusy.asStateFlow()
+
+    private val _storeStatusMessageFa = MutableStateFlow("")
+    val storeStatusMessageFa: StateFlow<String> = _storeStatusMessageFa.asStateFlow()
 
     private val lastCameraFrameProcessedMs = AtomicLong(0L)
     private val lastTranslatedHashByZone = ConcurrentHashMap<Int, String>()
@@ -627,6 +637,129 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         return res
     }
 
+    suspend fun installBuiltInGamePack(
+        packId: String,
+        activateAfter: Boolean = true
+    ): Result<LoadedGameSubtitlePack> {
+        val catalog = GameLibraryCatalog.findByPackId(packId)
+            ?: return Result.failure(IllegalArgumentException("بازی داخلی با شناسه «$packId» یافت نشد."))
+        _isStoreBusy.value = true
+        return try {
+            val res = withContext(Dispatchers.IO) {
+                GamePackStoreRepository.installBuiltInGamePack(appContext, catalog)
+            }
+            res.onSuccess { loaded ->
+                subtitleScriptEngine.refreshInstalledPacks(appContext)
+                if (activateAfter) {
+                    applyGameProfile(catalog.profileId)
+                }
+                _storeStatusMessageFa.value = "بسته «${loaded.summary.gameName}» (${loaded.summary.totalCues} خط در پوشه اختصاصی) نصب و آماده شد ✓"
+                _statusBannerMessage.value = _storeStatusMessageFa.value
+            }.onFailure { err ->
+                _storeStatusMessageFa.value = "خطا در نصب بسته داخلی: ${err.message}"
+            }
+            res
+        } finally {
+            _isStoreBusy.value = false
+        }
+    }
+
+    suspend fun installAllBuiltInGamePacks(): List<LoadedGameSubtitlePack> {
+        _isStoreBusy.value = true
+        return try {
+            _storeStatusMessageFa.value = "در حال نصب هر ۸ بازی در پوشه‌های جداگانه..."
+            val installed = withContext(Dispatchers.IO) {
+                GamePackStoreRepository.installAllBuiltInPacks(appContext, overwriteExisting = false)
+            }
+            subtitleScriptEngine.refreshInstalledPacks(appContext)
+            val totalLines = installed.sumOf { it.summary.totalCues }
+            _storeStatusMessageFa.value =
+                "هر ${installed.size} بازی در پوشه‌های مستقل نصب شدند ($totalLines خط آماده تست) ✓ اکنون می‌توانید بدون تداخل بین بازی‌ها سوییچ کنید."
+            _statusBannerMessage.value = _storeStatusMessageFa.value
+            installed
+        } finally {
+            _isStoreBusy.value = false
+        }
+    }
+
+    suspend fun fetchRemotePackCatalog(catalogUrl: String): Result<List<RemoteGamePackCatalogItem>> {
+        val cleanUrl = catalogUrl.trim()
+        if (cleanUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("آدرس کاتالوگ آنلاین خالی است."))
+        }
+        _isStoreBusy.value = true
+        return try {
+            updateSettings { it.copy(remotePackCatalogUrl = cleanUrl) }
+            val res = GamePackStoreRepository.fetchRemoteCatalog(cleanUrl)
+            res.onSuccess { items ->
+                _remoteCatalogItems.value = items
+                _storeStatusMessageFa.value = "${items.size} بسته زیرنویس از مخزن آنلاین بارگذاری شد ✓"
+            }.onFailure { err ->
+                _storeStatusMessageFa.value = err.message ?: "خطا در دریافت کاتالوگ آنلاین."
+            }
+            res
+        } finally {
+            _isStoreBusy.value = false
+        }
+    }
+
+    suspend fun downloadAndInstallRemotePack(
+        downloadUrl: String,
+        preferredGameName: String = ""
+    ): Result<LoadedGameSubtitlePack> {
+        _isStoreBusy.value = true
+        return try {
+            _storeStatusMessageFa.value = "در حال دانلود و استخراج بسته زیرنویس..."
+            val res = GamePackStoreRepository.downloadAndInstallPackFromUrl(
+                context = appContext,
+                downloadUrl = downloadUrl,
+                preferredGameName = preferredGameName
+            )
+            res.onSuccess { loaded ->
+                subtitleScriptEngine.activateLoadedPack(loaded)
+                subtitleScriptEngine.refreshInstalledPacks(appContext)
+                val summary = loaded.summary
+                val sections = summary.buildSectionsSummaryFa()
+                val profileId = "pack_${summary.packId}"
+                val existingProfile = gameProfiles.value.firstOrNull { it.id == profileId || it.linkedPackId == summary.packId }
+                val newProfile = (existingProfile ?: GameZoneProfile(
+                    id = profileId,
+                    name = summary.gameName,
+                    isBuiltIn = false,
+                    phoneZones = zones.value,
+                    tvLayouts = TvGroupLayoutSpec.defaults()
+                )).copy(
+                    name = summary.gameName,
+                    subtitleFa = "پوشه اختصاصی: $sections • دانلود آنلاین",
+                    linkedPackId = summary.packId,
+                    packFolderName = "game_subtitle_packs/${summary.packId}",
+                    packCueCount = summary.totalCues,
+                    packSectionsSummary = sections,
+                    packTranslationPolicy = existingProfile?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE
+                )
+                val customOnly = gameProfiles.value
+                    .filterNot { it.isBuiltIn || it.id == newProfile.id } + newProfile
+                prefsRepo.saveGameProfiles(customOnly)
+                updateSettings {
+                    it.copy(
+                        activeGameProfileId = newProfile.id,
+                        currentGameTitle = summary.gameName
+                    )
+                }
+                lastTranslatedHashByZone.clear()
+                stability.resetAll()
+                _storeStatusMessageFa.value =
+                    "بسته «${summary.gameName}» (${summary.totalCues} خط) دانلود و در پوشه اختصاصی فعال شد ✓"
+                _statusBannerMessage.value = _storeStatusMessageFa.value
+            }.onFailure { err ->
+                _storeStatusMessageFa.value = err.message ?: "خطا در دانلود یا استخراج بسته."
+            }
+            res
+        } finally {
+            _isStoreBusy.value = false
+        }
+    }
+
     fun deleteGameSubtitlePack(packId: String) {
         runtimeScope.launch(Dispatchers.IO) {
             subtitleScriptEngine.deletePack(appContext, packId)
@@ -678,10 +811,25 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             prefsRepo.saveZones(nextZones)
 
             if (profile.hasLinkedPack) {
-                val loadRes = subtitleScriptEngine.loadPackById(appContext, profile.linkedPackId)
+                var loadRes = subtitleScriptEngine.loadPackById(appContext, profile.linkedPackId)
+                // If this is one of the 8 built-in catalog games and its isolated folder hasn't been extracted yet,
+                // extract it seamlessly on-demand so switching to ANY of the 8 games works instantaneously!
+                val catalogEntry = GameLibraryCatalog.findByPackId(profile.linkedPackId)
+                if (loadRes.isFailure && catalogEntry != null) {
+                    val seeded = GamePackStoreRepository.installBuiltInGamePack(
+                        context = appContext,
+                        entry = catalogEntry
+                    )
+                    if (seeded.isSuccess) {
+                        subtitleScriptEngine.refreshInstalledPacks(appContext)
+                        seeded.getOrNull()?.let { subtitleScriptEngine.activateLoadedPack(it) }
+                        loadRes = seeded
+                    }
+                }
                 subtitleScriptEngine.setEnabled(profile.packTranslationPolicy != PackTranslationPolicy.LIVE_ONLY)
+                val loadedCount = loadRes.getOrNull()?.summary?.totalCues ?: profile.packCueCount
                 _statusBannerMessage.value = if (loadRes.isSuccess) {
-                    "پروفایل «${profile.name}» فعال شد • پوشه مخزن بازی (${profile.packCueCount} خط) • ${profile.packTranslationPolicy.shortTitleFa}"
+                    "پروفایل «${profile.name}» فعال شد • پوشه مخزن بازی ($loadedCount خط) • ${profile.packTranslationPolicy.shortTitleFa}"
                 } else {
                     "پروفایل «${profile.name}» اعمال شد (پوشه مخزن بازی یافت نشد؛ حالت زنده فعال است)."
                 }
@@ -1062,6 +1210,32 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 _statusBannerMessage.value = result.reasonFa
             }
             is TranslationResult.Success -> {
+                // GlossaSub-style Auto-Learning Cache:
+                // Persist every successful live translation into the active game's isolated folder
+                // and inject it live into SubtitleScriptEngine so repeats render in 0ms offline!
+                val activePackId = subtitleScriptEngine.state.value.activePackId
+                if (settingsSnapshot.autoLearnEnabled &&
+                    activePackId.isNotBlank() &&
+                    cleanEnglish.length >= 4 &&
+                    result.translatedText.length >= 2
+                ) {
+                    val learnedCue = subtitleScriptEngine.appendAutoLearnedCue(
+                        sourceText = cleanEnglish,
+                        translatedText = result.translatedText,
+                        groupHint = zone.group
+                    )
+                    if (learnedCue != null) {
+                        runtimeScope.launch(Dispatchers.IO) {
+                            GamePackStoreRepository.persistAutoLearnedCue(
+                                baseFilesDir = appContext.filesDir,
+                                packId = activePackId,
+                                sourceEn = cleanEnglish,
+                                translatedFa = result.translatedText,
+                                group = zone.group
+                            )
+                        }
+                    }
+                }
                 deliverTranslatedSubtitle(
                     zone = zone,
                     cleanSource = cleanEnglish,
@@ -1153,7 +1327,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         }
         val tvIp = settings.value.tvIpAddress.trim()
         if (tvIp.isNotEmpty() && zone.destination != DisplayDestination.PHONE_ONLY) {
-            val wifiNet = networkDiscovery.inspectActiveWifiSubnet().wifiNetwork
+            val wifiNet = resolveCachedWifiNetwork()
             tvHttpClient.clearOverlay(tvIp, settings.value.tvHttpPort, zone.group, wifiNet)
         }
     }
@@ -1223,7 +1397,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         runtimeScope.launch(Dispatchers.IO) {
             val s = settings.value
             if (s.tvIpAddress.isNotBlank()) {
-                val wifi = networkDiscovery.inspectActiveWifiSubnet().wifiNetwork
+                val wifi = resolveCachedWifiNetwork()
                 tvHttpClient.clearOverlay(s.tvIpAddress, s.tvHttpPort, null, wifi)
             }
         }

@@ -840,5 +840,205 @@ class OcrAndStabilityTest {
         assertEquals("دستگیر شدی! اسلحه رو بنداز", cues[0].translatedText)
         assertTrue("Tags should be stripped: ${cues[1].sourceText}", !cues[1].sourceText.contains("~"))
     }
+
+    @Test
+    fun `all 8 built-in games install into isolated folders and switch without cross-contamination`() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val installed = com.example.engine.GamePackStoreRepository.installAllBuiltInPacks(ctx, overwriteExisting = true)
+        assertEquals(8, installed.size)
+
+        val expectedPackIds = listOf(
+            com.example.engine.GameLibraryCatalog.PACK_GTA_V,
+            com.example.engine.GameLibraryCatalog.PACK_GTA_IV,
+            com.example.engine.GameLibraryCatalog.PACK_RDR2,
+            com.example.engine.GameLibraryCatalog.PACK_TOMB_RAIDER_2013,
+            com.example.engine.GameLibraryCatalog.PACK_RISE_TOMB_RAIDER,
+            com.example.engine.GameLibraryCatalog.PACK_SHADOW_TOMB_RAIDER,
+            com.example.engine.GameLibraryCatalog.PACK_RE7_BIOHAZARD,
+            com.example.engine.GameLibraryCatalog.PACK_RE8_VILLAGE
+        )
+        expectedPackIds.forEach { packId ->
+            val pack = installed.firstOrNull { it.summary.packId == packId }
+            assertNotNull("Missing built-in pack: $packId", pack)
+            assertTrue("Expected cues > 15 for $packId, got ${pack!!.summary.totalCues}", pack.summary.totalCues > 15)
+            val rawFiles = com.example.engine.GameSubtitlePackRepository.listPackRawFiles(ctx, packId)
+            assertTrue("Expected >= 3 files in isolated folder for $packId, got ${rawFiles.size}", rawFiles.size >= 3)
+        }
+
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val engine = com.example.engine.SubtitleScriptEngine(scope)
+
+        // Activate RDR2 and verify Arthur dialogue matches (even without speaker prefix) while RE7 Baker dialogue does NOT leak
+        val rdr2 = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, com.example.engine.GameLibraryCatalog.PACK_RDR2)!!
+        engine.activateLoadedPack(rdr2)
+        val arthurHit = engine.matchOcrText("We're running out of supplies, Dutch. Half the camp can barely walk.", ZoneGroup.SUBTITLE)
+        assertNotNull("Expected RDR2 cue match", arthurHit)
+        assertTrue(arthurHit!!.cue.translatedText.contains("آذوقه"))
+        assertNull("RE7 line must NOT match when RDR2 pack is active", engine.matchOcrText("Welcome to the family, son!", ZoneGroup.SUBTITLE))
+
+        // Switch cleanly to RE7 Biohazard and verify Jack Baker dialogue matches while RDR2 does NOT leak
+        val re7 = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, com.example.engine.GameLibraryCatalog.PACK_RE7_BIOHAZARD)!!
+        engine.activateLoadedPack(re7)
+        val jackHit = engine.matchOcrText("Welcome to the family, son!", ZoneGroup.SUBTITLE)
+        assertNotNull("Expected RE7 cue match", jackHit)
+        assertTrue(jackHit!!.cue.translatedText.contains("خانواده"))
+        assertNull("RDR2 line must NOT match when RE7 pack is active", engine.matchOcrText("We're running out of supplies, Dutch. Half the camp can barely walk.", ZoneGroup.SUBTITLE))
+    }
+
+    @Test
+    fun `ocr v3 busy-scene stroke isolator handles noisy textured backgrounds and preserves choice lines`() {
+        val busy = Bitmap.createBitmap(260, 72, Bitmap.Config.ARGB_8888)
+        for (y in 0 until busy.height) {
+            for (x in 0 until busy.width) {
+                // Noisy high-frequency grass/wall texture
+                val r = 70 + ((x * 13 + y * 7) % 65)
+                val g = 80 + ((x * 5 + y * 11) % 60)
+                val b = 60 + ((x * 9 + y * 3) % 55)
+                busy.setPixel(x, y, android.graphics.Color.rgb(r, g, b))
+            }
+        }
+        // Bright white subtitle strokes with thin dark drop shadow
+        for (y in 26..42) {
+            for (x in 24..220) {
+                if ((x % 10) in 0..3) {
+                    busy.setPixel(x, y, android.graphics.Color.rgb(252, 252, 252))
+                    if (y + 1 < busy.height) {
+                        busy.setPixel(x, y + 1, android.graphics.Color.rgb(18, 18, 18))
+                    }
+                }
+            }
+        }
+        val isolated = OcrTextPipeline.buildBusySceneStrokeBitmap(busy)
+        assertNotNull("Busy-scene stroke isolator should produce a clean high-contrast bitmap", isolated)
+        assertTrue("Expected upscaled width > 260, got ${isolated!!.width}", isolated.width > 260)
+        busy.recycle()
+        isolated.recycle()
+
+        // Choice-line newline preservation
+        val choiceOcr = "1. Cure Mia\n2. Cure Zoe"
+        val cleanedChoices = OcrTextPipeline.cleanAndFilterOcrText(choiceOcr, "English")
+        assertNotNull(cleanedChoices)
+        assertTrue("Expected multi-line choices to preserve newline: $cleanedChoices", cleanedChoices!!.contains('\n'))
+    }
+
+    @Test
+    fun `sync engine v2 supports ocr confusion matching, binary timed search, multi-anchor lock and auto-learn`() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val engine = com.example.engine.SubtitleScriptEngine(scope)
+
+        val srt = """
+            1
+            00:00:05,000 --> 00:00:09,000
+            Come on, move forward now!
+            بیا، همین الان برو جلو!
+
+            2
+            00:00:12,000 --> 00:00:16,000
+            Watch the window on the left!
+            مراقب پنجره سمت چپ باش!
+
+            3
+            00:00:20,000 --> 00:00:24,000
+            Hold the line until backup arrives!
+            تا رسیدن نیروی کمکی خط رو نگه دار!
+        """.trimIndent()
+        engine.loadRawScriptForTest("sync_v2_test.srt", srt)
+
+        // OCR confusion folding ("rn" -> "m", "0" -> "o", "vv" -> "w", "1" -> "l")
+        val confusedMatch = engine.matchOcrText("C0rne on, rnove forward now!", ZoneGroup.SUBTITLE)
+        assertNotNull("OCR-confusion matcher should match 'C0rne on, rnove'", confusedMatch)
+        assertEquals("بیا، همین الان برو جلو!", confusedMatch!!.cue.translatedText)
+
+        val confusedMatch2 = engine.matchOcrText("vvatch the wind0w on the 1eft!", ZoneGroup.SUBTITLE)
+        assertNotNull("OCR-confusion matcher should match 'vvatch the wind0w on the 1eft!'", confusedMatch2)
+        assertEquals("مراقب پنجره سمت چپ باش!", confusedMatch2!!.cue.translatedText)
+
+        // Binary O(log N) timed lookup & multi-anchor clock lock across realistic playback cadence
+        assertEquals("مراقب پنجره سمت چپ باش!", engine.findTimedCueAtBinary(13_500L)?.translatedText)
+        assertNull(engine.findTimedCueAtBinary(10_500L))
+        val (locked1, conf1) = engine.recordTimedSyncAnchor(5_000L, wallNowMs = 105_100L)
+        assertFalse(locked1)
+        assertTrue(conf1 in 60..70)
+        val (locked2, conf2) = engine.recordTimedSyncAnchor(12_000L, wallNowMs = 112_250L)
+        assertTrue("Second coherent anchor must lock timeline", locked2)
+        assertTrue("Expected timeline lock confidence > 70%, got $conf2", conf2 >= 70)
+        // Cutscene skip (>4.5s jump) cleanly unlocks and re-anchors instead of clinging to stale drift
+        val (lockedAfterSkip, confAfterSkip) = engine.recordTimedSyncAnchor(20_000L, wallNowMs = 100_000L)
+        assertFalse("Cutscene skip should reset anchor window", lockedAfterSkip)
+        assertTrue(confAfterSkip < 70)
+
+        // Auto-learning live O(1) injection & disk persistence
+        val packId = com.example.engine.GameLibraryCatalog.PACK_RE8_VILLAGE
+        val re8Entry = com.example.engine.GameLibraryCatalog.findByPackId(packId)!!
+        com.example.engine.GamePackStoreRepository.installBuiltInGamePack(ctx, re8Entry).getOrThrow()
+        val loadedVillage = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, packId)!!
+        engine.activateLoadedPack(loadedVillage)
+
+        val injected = engine.appendAutoLearnedCue(
+            sourceText = "Shoot the red crystal on the ceiling!",
+            translatedText = "به کریستال قرمز روی سقف شلیک کن!",
+            groupHint = ZoneGroup.GUIDE
+        )
+        assertNotNull(injected)
+        assertEquals(1, engine.state.value.autoLearnedCount)
+        val instantHit = engine.matchOcrText("Shoot the red crystal on the ceiling!", ZoneGroup.GUIDE)
+        assertNotNull("Auto-learned cue must match immediately in 0ms", instantHit)
+        assertEquals("به کریستال قرمز روی سقف شلیک کن!", instantHit!!.cue.translatedText)
+
+        val persisted = com.example.engine.GamePackStoreRepository.persistAutoLearnedCue(
+            baseFilesDir = ctx.filesDir,
+            packId = packId,
+            sourceEn = "Shoot the red crystal on the ceiling!",
+            translatedFa = "به کریستال قرمز روی سقف شلیک کن!",
+            group = ZoneGroup.GUIDE
+        )
+        assertTrue(persisted)
+
+        // Remote catalog JSON parsing
+        val catalogJson = """
+            {
+              "packs": [
+                {
+                  "packId": "rdr2_full_community",
+                  "title": "Red Dead Redemption 2 Full",
+                  "titleFa": "رد دد ۲ کامل",
+                  "downloadUrl": "https://example.com/rdr2_fa.zip",
+                  "cueCount": 42000,
+                  "sizeMb": 14.2
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedItems = com.example.engine.GamePackStoreRepository.parseRemoteCatalogJson(catalogJson)
+        assertEquals(1, parsedItems.size)
+        assertEquals("rdr2_full_community", parsedItems.first().packId)
+        assertEquals(42000, parsedItems.first().cueCount)
+    }
+
+    @Test
+    fun `speaker color formatter and game-aware translator prompt inject lore glossary and speaker styles`() {
+        val parsed = com.example.engine.SpeakerColorFormatter.parseSpeakerLine("آرتور: سوار اسب شو داچ!")
+        assertNotNull(parsed)
+        assertEquals("آرتور: ", parsed!!.first)
+        assertEquals("سوار اسب شو داچ!", parsed.second)
+        assertEquals(0xFFFFB300L, com.example.engine.SpeakerColorFormatter.resolveSpeakerColorHex("آرتور"))
+
+        val annotated = com.example.engine.SpeakerColorFormatter.formatAnnotatedString("لارا: جونا، مواظب باش!")
+        assertTrue("Expected bold colored speaker span", annotated.spanStyles.isNotEmpty())
+
+        val prompt = com.example.engine.TranslationPromptEngine.buildPrompt(
+            sourceText = "Use Dead Eye to tag the bounty hunters in Valentine!",
+            sourceLanguage = "English",
+            targetLanguage = "Persian",
+            gamingGlossaryEnabled = true,
+            customGlossary = emptyList(),
+            gameTitle = "Red Dead Redemption 2",
+            zoneGroup = ZoneGroup.GUIDE
+        )
+        assertTrue("Expected RDR2 lore glossary in prompt", prompt.systemInstruction.contains("دد آی"))
+        assertTrue("Expected Wild West tone directive in prompt", prompt.systemInstruction.contains("Wild West"))
+    }
 }
+
 

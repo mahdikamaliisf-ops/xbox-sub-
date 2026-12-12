@@ -431,6 +431,60 @@ object GameSubtitlePackRepository {
         return LoadedGameSubtitlePack(summary, compiledCues)
     }
 
+    internal fun persistCompiledPackEntries(
+        baseFilesDir: File,
+        packId: String,
+        gameName: String,
+        archiveFileName: String,
+        extractedEntries: List<ExtractedSubtitleEntry>
+    ): Result<LoadedGameSubtitlePack> = persistCompiledEntries(
+        baseFilesDir = baseFilesDir,
+        packId = packId,
+        gameName = gameName,
+        archiveFileName = archiveFileName,
+        extractedEntries = extractedEntries
+    )
+
+    internal fun writeRawFileAndAppendIndex(
+        baseFilesDir: File,
+        packId: String,
+        relativePath: String,
+        rawFileContent: String,
+        newCue: SubtitleScriptCue
+    ): Boolean {
+        val target = resolveSafeRawFile(baseFilesDir, packId, relativePath) ?: return false
+        val packDir = File(getPacksRootDir(baseFilesDir), sanitizeFolderId(packId))
+        val manifestFile = File(packDir, MANIFEST_FILE)
+        val indexFile = File(packDir, INDEX_FILE)
+        if (!manifestFile.exists() || !indexFile.exists()) return false
+
+        target.parentFile?.mkdirs()
+        target.writeText(rawFileContent, Charsets.UTF_8)
+
+        val prevSummary = GameSubtitlePackSummary.fromJson(JSONObject(manifestFile.readText())) ?: return false
+        val indexArr = JSONArray(indexFile.readText())
+        indexArr.put(
+            JSONObject().apply {
+                put("s", newCue.sourceText)
+                put("t", newCue.translatedText)
+                put("g", newCue.groupHint.id)
+                if (newCue.startMs >= 0L) put("a", newCue.startMs)
+                if (newCue.endMs >= 0L) put("b", newCue.endMs)
+            }
+        )
+        indexFile.writeText(indexArr.toString())
+
+        val nextSections = prevSummary.sectionCounts.toMutableMap()
+        nextSections[newCue.groupHint] = (nextSections[newCue.groupHint] ?: 0) + 1
+        val nextSummary = prevSummary.copy(
+            totalCues = prevSummary.totalCues + 1,
+            bilingualCues = prevSummary.bilingualCues + 1,
+            sectionCounts = nextSections
+        )
+        manifestFile.writeText(nextSummary.toJson().toString(2))
+        return true
+    }
+
     private fun persistCompiledEntries(
         baseFilesDir: File,
         packId: String,

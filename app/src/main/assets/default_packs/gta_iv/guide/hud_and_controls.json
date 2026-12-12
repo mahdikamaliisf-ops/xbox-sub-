@@ -1,0 +1,16 @@
+[
+  {"en": "Press Up on the D-Pad to bring up Niko's phone", "fa": "جهت بالا را بزنید تا گوشی نیکو باز شود"},
+  {"en": "Press RB to take cover behind walls or cars", "fa": "کلید RB را بزنید تا پشت دیوار یا ماشین سنگر بگیرید"},
+  {"en": "Hold LT to lock onto a target and RT to fire", "fa": "کلید LT را نگه دارید برای قفل روی هدف و با RT شلیک کنید"},
+  {"en": "Drive out of the flashing red and blue search radius to lose the cops", "fa": "از دایره قرمز و آبی پلیس خارج شوید تا تعقیب تمام شود"},
+  {"en": "Drive into a Pay 'n' Spray to repair and lose your wanted level", "fa": "وارد تعمیرگاه شوید تا ماشین تعمیر شود و پلیس دست از سرتان بردارد"},
+  {"en": "Press LB while driving to fire from the vehicle", "fa": "هنگام رانندگی کلید LB را بزنید تا از داخل ماشین تیراندازی کنید"},
+  {"en": "Press Y to enter or exit a vehicle", "fa": "کلید Y را بزنید تا سوار یا پیاده شوید"},
+  {"en": "Press LB near a taxi to hail it for a fast ride", "fa": "کنار تاکسی کلید LB را بزنید تا برای سفر سریع سوار شوید"},
+  {"en": "Visit a Burgershot or hot dog stand to restore health", "fa": "برای پر کردن جون به برگرشات یا دکه هات‌داگ سر بزنید"},
+  {"en": "Check your emails at the TW@ Internet Cafe", "fa": "ایمیل‌های خود را در کافی‌نت بررسی کنید"},
+  {"en": "Mission Passed", "fa": "مأموریت با موفقیت انجام شد"},
+  {"en": "Mission Failed", "fa": "مأموریت ناموفق بود"},
+  {"en": "Wasted", "fa": "کشته شدی"},
+  {"en": "Busted", "fa": "دستگیر شدی"}
+]

@@ -82,16 +82,23 @@ object TranslationPromptEngine {
 
     fun buildZoneToneHint(zoneGroup: ZoneGroup, gameTitle: String): String {
         val cleanGame = gameTitle.trim().takeIf { it.isNotBlank() && it != "بازی عمومی" }
+        val catalogEntry = cleanGame?.let { GameLibraryCatalog.findByGameTitle(it) }
         val role = when (zoneGroup) {
-            ZoneGroup.SUBTITLE -> "Spoken character dialogue (natural cinematic/colloquial Persian tone matching the speaker's emotion)"
-            ZoneGroup.GUIDE -> "On-screen gameplay control/tutorial hint (short, clear Persian gamer instruction)"
-            ZoneGroup.OBJECTIVE -> "Mission objective, map marker, or in-game smartphone/SMS text (concise, natural Persian)"
-            ZoneGroup.FREE -> "In-game menu, sign, note, or UI notification (clean, crisp Persian)"
+            ZoneGroup.SUBTITLE -> "Spoken character dialogue (natural cinematic/colloquial Persian tone matching the speaker's emotion; keep speaker prefix like 'آرتور:' if present)"
+            ZoneGroup.GUIDE -> "On-screen gameplay control/tutorial hint (short, punchy Persian gamer instruction)"
+            ZoneGroup.OBJECTIVE -> "Mission objective, in-game letter/journal/document, or smartphone/SMS text (concise, fluent Persian)"
+            ZoneGroup.FREE -> "In-game menu, numbered dialogue choices, sign, or UI notification (clean, crisp Persian; preserve separate lines for numbered choices)"
         }
-        return if (cleanGame != null) {
-            "Game: $cleanGame | Zone: $role"
-        } else {
-            "Zone: $role"
+        return buildString {
+            if (cleanGame != null) {
+                append("Game: ").append(cleanGame)
+                if (catalogEntry != null) {
+                    append(" | Style: ").append(catalogEntry.aiToneDirective)
+                }
+                append(" | Zone: ").append(role)
+            } else {
+                append("Zone: ").append(role)
+            }
         }
     }
 
@@ -110,7 +117,8 @@ object TranslationPromptEngine {
         val glossaryHints = buildGlossaryHints(
             isPersian = isPersian,
             gamingGlossaryEnabled = gamingGlossaryEnabled,
-            customGlossary = customGlossary
+            customGlossary = customGlossary,
+            gameTitle = gameTitle
         )
 
         val zoneHint = buildZoneToneHint(zoneGroup, gameTitle)
@@ -169,14 +177,21 @@ object TranslationPromptEngine {
     fun buildGlossaryHints(
         isPersian: Boolean,
         gamingGlossaryEnabled: Boolean,
-        customGlossary: List<GlossaryEntity>
+        customGlossary: List<GlossaryEntity>,
+        gameTitle: String = ""
     ): String {
         if (!isPersian) return ""
         val parts = mutableListOf<String>()
         if (gamingGlossaryEnabled) {
             parts.add(
-                "Gaming glossary: Quest=مأموریت، Objective=هدف مأموریت، Checkpoint=نقطه ذخیره، Loot=غنائم، Stamina=استقامت، Shield=سپر، Inventory=کوله‌پشتی، Respawn=بازگشت، Continue=ادامه، Settings=تنظیمات."
+                "Gaming glossary: Quest=مأموریت، Objective=هدف مأموریت، Checkpoint=چک‌پوینت، Loot=غنائم، Stamina=استقامت، Shield=سپر، Inventory=کوله‌پشتی، Respawn=بازگشت، Continue=ادامه، Settings=تنظیمات."
             )
+            val catalog = GameLibraryCatalog.findByGameTitle(gameTitle)
+            if (catalog != null && catalog.gameGlossary.isNotEmpty()) {
+                val loreTerms = catalog.gameGlossary.entries.take(16)
+                    .joinToString("، ") { "${it.key}=${it.value}" }
+                parts.add("${catalog.title} lore glossary: $loreTerms.")
+            }
         }
         val persianEntries = customGlossary
             .filter { entry ->
@@ -191,9 +206,12 @@ object TranslationPromptEngine {
         return parts.joinToString(" ")
     }
 
+    private val CHOICE_OUTPUT_LINE_REGEX = Regex("^(?:[1-9]|[\\u06F1-\\u06F9])\\s*[.)\\-]\\s*\\S+.*")
+
     /**
      * Strips LLM conversational fillers, preambles, markdown wrappers, translator notes,
      * and detects skip sentinels or refusal apologies before final subtitle post-processing.
+     * Preserves newlines for multi-line numbered dialogue choices.
      */
     fun sanitizeLlmOutput(rawOutput: String, targetLanguage: String): String {
         var text = rawOutput.trim()
@@ -222,7 +240,14 @@ object TranslationPromptEngine {
             cleanedLines
         }
 
-        text = droppedStandaloneHeader.joinToString(" ").trim()
+        val isChoiceList = droppedStandaloneHeader.size >= 2 &&
+            droppedStandaloneHeader.count { CHOICE_OUTPUT_LINE_REGEX.matches(it) } >= 2
+
+        text = if (isChoiceList) {
+            droppedStandaloneHeader.joinToString("\n").trim()
+        } else {
+            droppedStandaloneHeader.joinToString(" ").trim()
+        }
         text = BOLD_WRAPPER_REGEX.replace(text, "$1")
         text = ITALIC_WRAPPER_REGEX.replace(text, "$1")
         text = LEADING_BULLET_REGEX.replace(text, "").trim()
@@ -249,9 +274,12 @@ object TranslationPromptEngine {
         if (text.isEmpty() || isSkipSentinel(text)) return ""
         if (REFUSAL_OR_META_PATTERNS.any { it.containsMatchIn(text) }) return ""
 
-        // When target is Persian, strip any leftover colon label at start if followed by Persian text
         if (TranslationEngineManager.isPersianLanguage(targetLanguage)) {
-            text = text.replace(Regex("\\s{2,}"), " ").trim()
+            text = if (isChoiceList) {
+                text.lines().joinToString("\n") { it.replace(Regex("[ \\t]{2,}"), " ").trim() }.trim()
+            } else {
+                text.replace(Regex("\\s{2,}"), " ").trim()
+            }
         }
         return text
     }

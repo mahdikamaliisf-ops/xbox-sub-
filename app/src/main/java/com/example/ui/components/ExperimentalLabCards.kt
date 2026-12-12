@@ -249,6 +249,9 @@ fun SubtitleScriptExperimentalCard(
     onActivatePack: (packId: String) -> Unit = {},
     onDeletePack: (packId: String) -> Unit = {},
     onOpenFileEditor: () -> Unit = {},
+    onOpenStoreTab: () -> Unit = {},
+    autoLearnEnabled: Boolean = true,
+    onToggleAutoLearn: (Boolean) -> Unit = {},
     onRestoreDefaultGtaV: () -> Unit = {},
     onStartTimed: () -> Unit,
     onPauseTimed: () -> Unit,
@@ -273,28 +276,71 @@ fun SubtitleScriptExperimentalCard(
             color = palette.textSecondary
         )
 
-        Button(
-            onClick = { filePicker.launch(arrayOf("*/*")) },
-            enabled = !isImportingPack,
-            colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = Color.Black),
-            shape = RoundedCornerShape(12.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Button(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = !isImportingPack,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = Color.Black),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("import_ps5_subtitle_script_btn")
+            ) {
+                if (isImportingPack) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("استخراج...", fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("وارد کردن ZIP/RAR", fontWeight = FontWeight.Bold)
+                }
+            }
+            Button(
+                onClick = onOpenStoreTab,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("open_8_game_store_btn")
+            ) {
+                Icon(Icons.Filled.Gamepad, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("فروشگاه ۸ بازی", fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        // GlossaSub-style Auto-Learning toggle right in the main card
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .testTag("import_ps5_subtitle_script_btn")
+                .glassSurface(cornerRadius = 10.dp, fillAlpha = 0.25f)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isImportingPack) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("در حال استخراج ZIP/RAR و ساخت پوشه بازی...", fontWeight = FontWeight.Bold)
-            } else {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = if (state.isLoaded) "افزودن بسته بازی جدید (ZIP / RAR / زیرنویس)..." else "وارد کردن بسته زیرنویس بازی (ZIP / RAR / همه فرمت‌ها)",
-                    fontWeight = FontWeight.Bold
+                    text = "خودیادگیری هوشمند (Auto-Learn)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = "ذخیره خودکار ترجمه‌های زنده در پوشه بازی (یادگرفته‌شده: ${state.autoLearnedCount} خط)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
                 )
             }
+            Switch(
+                checked = autoLearnEnabled,
+                onCheckedChange = onToggleAutoLearn,
+                modifier = Modifier.testTag("settings_auto_learn_switch")
+            )
         }
 
         if (state.isLoaded) {
@@ -351,6 +397,18 @@ fun SubtitleScriptExperimentalCard(
                         text = "بخش‌های شناسایی‌شده: ${state.activeSectionsSummary}",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.accent
+                    )
+                }
+
+                if (state.isTimelineLocked || state.syncConfidencePercent > 0) {
+                    Text(
+                        text = if (state.isTimelineLocked) {
+                            "🔒 قفل زمان‌بندی هوشمند فعال (${state.syncConfidencePercent}٪ دقت همگام‌سازی)"
+                        } else {
+                            "⏱ همگام‌سازی خودکار آماده قفل روی اولین دیالوگ (${state.syncConfidencePercent}٪)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isTimelineLocked) palette.accent else SubtitleYellow
                     )
                 }
 

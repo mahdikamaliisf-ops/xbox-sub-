@@ -1176,15 +1176,23 @@ class TranslationEngineManager(
             val hints = TranslationPromptEngine.buildGlossaryHints(
                 isPersian = true,
                 gamingGlossaryEnabled = glossaryEnabled,
-                customGlossary = customGlossary
+                customGlossary = customGlossary,
+                gameTitle = gameTitle
             )
-            if (hints.isNotEmpty()) "$hints\n${promptSpec.userMessage}" else promptSpec.userMessage
+            val zoneHint = TranslationPromptEngine.buildZoneToneHint(zoneGroup, gameTitle)
+            buildString {
+                append("Context: ").append(zoneHint).append('\n')
+                if (hints.isNotEmpty()) {
+                    append(hints).append('\n')
+                }
+                append(promptSpec.userMessage)
+            }
         } else {
             "${promptSpec.systemInstruction}\n${promptSpec.userMessage}"
         }
 
         return try {
-            val rawOut = withTimeoutOrNull(2_400L) {
+            val rawOut = withTimeoutOrNull(1_650L) {
                 model.generateContent(requestPrompt).text?.trim()
             }?.takeIf { it.isNotBlank() }
             if (rawOut == null) {
@@ -1567,7 +1575,10 @@ class TranslationEngineManager(
         private val STRAY_JUNK_SYMBOLS_REGEX = Regex("[*_~`#|\\\\/{}\\[\\]<>@$%^&+=•●◆▪▫]+")
 
         fun preprocessOcrInputForTranslation(raw: String): String {
-            return raw
+            val hasMultiLineChoices = raw.contains('\n') && raw.lines().count {
+                Regex("^\\s*(?:[1-9]|\\[?[A-D]\\]?)\\s*[.)\\-]\\s*\\S+").containsMatchIn(it)
+            } >= 2
+            val cleaned = raw
                 .replace('’', '\'')
                 .replace('‘', '\'')
                 .replace('“', '"')
@@ -1576,8 +1587,11 @@ class TranslationEngineManager(
                 .replace('–', '-')
                 .replace(CONTRACTION_GLUE_REGEX) { "${it.groupValues[1]}'${it.groupValues[2]}" }
                 .replace(SPACE_BEFORE_PUNCT_REGEX) { it.groupValues[1] }
-                .replace(Regex("\\s{2,}"), " ")
-                .trim()
+            return if (hasMultiLineChoices) {
+                cleaned.lines().joinToString("\n") { it.replace(Regex("[ \\t]{2,}"), " ").trim() }.trim()
+            } else {
+                cleaned.replace(Regex("\\s{2,}"), " ").trim()
+            }
         }
 
         fun isPersianLanguage(targetLanguage: String): Boolean {
@@ -1624,6 +1638,7 @@ class TranslationEngineManager(
                     }
                 }
 
+                val preserveNewlines = out.contains('\n')
                 // Unconditionally strip ALL Latin letters & stray ASCII numbers when Persian target is active
                 out = out
                     .replace(STRAY_LATIN_TOKEN_REGEX, " ")
@@ -1636,9 +1651,16 @@ class TranslationEngineManager(
                     .replace(" ،", "،")
                     .replace(" .", ".")
                     .replace(Regex("([?!؟])\\1+"), "$1")
-                    .replace(Regex("\\s{2,}"), " ")
-                    .trim(' ', '-', ':', '|', '،', '؛', '.', '«', '»', '"', '\'')
-                    .trim()
+                out = if (preserveNewlines) {
+                    out.lines()
+                        .map { it.replace(Regex("[ \\t]{2,}"), " ").trim(' ', '-', '|', '،', '؛', '«', '»', '"', '\'').trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString("\n")
+                } else {
+                    out.replace(Regex("\\s{2,}"), " ")
+                        .trim(' ', '-', ':', '|', '،', '؛', '.', '«', '»', '"', '\'')
+                        .trim()
+                }
 
                 if (out.count { it in '\u0600'..'\u06FF' } < 2) {
                     return ""
@@ -1678,6 +1700,12 @@ class TranslationEngineManager(
             Regex("سلامتی\\s+کم\\s+است") to "جونت کمه",
             Regex("تولید\\s+مثل\\s+مجدد") to "بازگشت به بازی",
             Regex("موجودی\\s+کالا") to "کوله‌پشتی",
+            Regex("چشم\\s+مرده") to "دد آی",
+            Regex("غریزه\\s+بقای?") to "غریزه بقا",
+            Regex("مقبره\\s+چالش") to "مقبره چالشی",
+            Regex("جعبه\\s+مورد") to "صندوق وسایل",
+            Regex("مایع\\s+شیمیایی\\s+قوی") to "مایع شیمیایی قوی",
+            Regex("سطح\\s+مورد\\s+نظر") to "سطح تعقیب پلیس",
             Regex("می‌نماید") to "می‌کند",
             Regex("می\\s+نماید") to "می‌کند",
             Regex("می‌نمایند") to "می‌کنند",
@@ -1689,7 +1717,7 @@ class TranslationEngineManager(
         private const val CLOUD_COOLDOWN_MS = 10_000L
 
         private val STRAY_HUD_WORD_MATCHERS: List<Triple<String, String, Regex>> = mapOf(
-            "Checkpoint" to "نقطه ذخیره",
+            "Checkpoint" to "چک‌پوینت",
             "Inventory" to "کوله‌پشتی",
             "Objective" to "هدف مأموریت",
             "Loading" to "در حال بارگذاری",
@@ -1721,6 +1749,32 @@ class TranslationEngineManager(
             "Atreus" to "آترئوس",
             "Freya" to "فریا",
             "Arthur Morgan" to "آرتور مورگان",
+            "John Marston" to "جان مارستون",
+            "Dutch" to "داچ",
+            "Sadie" to "سیدی",
+            "Hosea" to "هوزیا",
+            "Micah" to "مایکا",
+            "Michael" to "مایکل",
+            "Franklin" to "فرانکلین",
+            "Trevor" to "ترور",
+            "Lester" to "لستر",
+            "Niko" to "نیکو",
+            "Roman" to "رومن",
+            "Liberty City" to "لیبرتی سیتی",
+            "Lara Croft" to "لارا کرافت",
+            "Lara" to "لارا",
+            "Jonah" to "جونا",
+            "Trinity" to "ترینیتی",
+            "Yamatai" to "یاماتای",
+            "Kitezh" to "کیتژ",
+            "Paititi" to "پایتیتی",
+            "Ethan Winters" to "ایتن وینترز",
+            "Ethan" to "ایتن",
+            "Chris Redfield" to "کریس ردفیلد",
+            "Dimitrescu" to "دیمیترسکو",
+            "Heisenberg" to "هایزنبرگ",
+            "Miranda" to "میراندا",
+            "Eveline" to "اولین",
             "Marcus Fenix" to "مارکوس فنیکس",
             "Geralt" to "گرالت",
             "Yennefer" to "ینفر",

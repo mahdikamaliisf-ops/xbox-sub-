@@ -139,6 +139,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val installedGamePacks: StateFlow<List<com.example.engine.GameSubtitlePackSummary>> = host.subtitleScriptEngine.installedPacks
     val activePackCues: StateFlow<List<com.example.engine.SubtitleScriptCue>> = host.subtitleScriptEngine.activeCues
     val xboxAccountState: StateFlow<com.example.engine.XboxAccountSessionState> = host.xboxAuthManager.state
+    val remoteCatalogItems: StateFlow<List<com.example.engine.RemoteGamePackCatalogItem>> = host.remoteCatalogItems
+    val isStoreBusy: StateFlow<Boolean> = host.isStoreBusy
+    val storeStatusMessageFa: StateFlow<String> = host.storeStatusMessageFa
 
     private val _isImportingSubtitlePack = MutableStateFlow(false)
     val isImportingSubtitlePack: StateFlow<Boolean> = _isImportingSubtitlePack.asStateFlow()
@@ -356,6 +359,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             host.restoreDefaultGtaVPack().onFailure { err ->
                 host.setStatusBannerMessage(err.message ?: "خطا در بازیابی مخزن پیش‌فرض GTA V")
             }
+        }
+    }
+
+    fun installBuiltInGamePack(packId: String, activateAfter: Boolean = true) {
+        viewModelScope.launch {
+            host.installBuiltInGamePack(packId, activateAfter)
+        }
+    }
+
+    fun installAllBuiltInGamePacks() {
+        viewModelScope.launch {
+            host.installAllBuiltInGamePacks()
+        }
+    }
+
+    fun fetchRemotePackCatalog(catalogUrl: String) {
+        viewModelScope.launch {
+            host.fetchRemotePackCatalog(catalogUrl)
+        }
+    }
+
+    fun downloadAndInstallRemotePack(downloadUrl: String, preferredGameName: String = "") {
+        viewModelScope.launch {
+            host.downloadAndInstallRemotePack(downloadUrl, preferredGameName)
         }
     }
 

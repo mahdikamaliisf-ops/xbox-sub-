@@ -1,0 +1,20 @@
+{
+  "entries": [
+    { "en": "Press RB to craft Poison Arrows on the fly", "fa": "برای ساخت فوری تیر سمی، RB رو نگه دار" },
+    { "en": "Hold RT to draw your Recurve Bow", "fa": "برای کشیدن کمان، RT رو نگه دار" },
+    { "en": "Press X to scramble up the ice wall", "fa": "برای بالا رفتن از دیواره یخی، X رو بزن" },
+    { "en": "Use Survival Instinct (RS) to reveal monoliths and hidden caches", "fa": "با غریزه بقا (RS) سنگ‌نوشته‌ها و گنج‌های مخفی رو ببین" },
+    { "en": "Light a campfire to access Base Camp skills and weapon upgrades", "fa": "آتش کمپ رو روشن کن تا به مهارت‌ها و ارتقای سلاح برسی" },
+    { "en": "Challenge Tomb Nearby", "fa": "مقبره چالشی در همین نزدیکی است" },
+    { "en": "Language Proficiency Increased: Greek", "fa": "تسلط بر زبان باستانی یونانی افزایش یافت" },
+    { "en": "Language Proficiency Increased: Russian", "fa": "تسلط بر زبان روسی افزایش یافت" },
+    { "en": "Side Mission Accepted: Disrupt Trinity Communications", "fa": "مأموریت جانبی پذیرفته شد: قطع کردن ارتباطات ترینیتی" },
+    { "en": "Side Mission Accepted: Defensive Strategy", "fa": "مأموریت جانبی پذیرفته شد: چیدن خط دفاعی دره" },
+    { "en": "Side Mission Accepted: Surveillance Disruption", "fa": "مأموریت جانبی پذیرفته شد: نابودی پهپادهای جاسوسی" },
+    { "en": "Craft Molotov Cocktail with LB", "fa": "با دکمه LB کوکتل مولوتوف بساز" },
+    { "en": "Press Y to silently take down Trinity soldier from above", "fa": "برای کشتن بی‌صدای سرباز ترینیتی از بالا، Y رو بزن" },
+    { "en": "Use Broadhead Climbing Arrows on soft wooden surfaces", "fa": "تیرهای کوهنوردی رو به سطوح چوبی نرم شلیک کن" },
+    { "en": "Equip Rebreather to dive through flooded ruins", "fa": "دستگاه تنفس زیرآب رو بپوش تا از خرابه‌های غرق‌شده رد بشی" },
+    { "en": "Buy upgrades at the Supply Shack using Byzantine Coins", "fa": "با سکه‌های بیزانسی از کلبه تدارکات تجهیزات بخر" }
+  ]
+}

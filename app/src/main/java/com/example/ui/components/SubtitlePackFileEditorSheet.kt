@@ -76,8 +76,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material3.Switch
+import com.example.engine.GameLibraryCatalog
 import com.example.engine.GameSubtitlePackSummary
 import com.example.engine.PackRawFileEntry
+import com.example.engine.RemoteGamePackCatalogItem
 import com.example.engine.SubtitleScriptCue
 import com.example.engine.SubtitleScriptUiState
 import com.example.model.GameZoneProfile
@@ -112,6 +117,17 @@ fun SubtitlePackFileEditorDialog(
     onDeletePack: (packId: String) -> Unit,
     onSelectPolicy: (profileId: String, policy: PackTranslationPolicy) -> Unit,
     onRestoreDefaultGtaV: () -> Unit,
+    initialTab: Int = 0,
+    autoLearnEnabled: Boolean = true,
+    onToggleAutoLearn: (Boolean) -> Unit = {},
+    remoteCatalogUrl: String = "",
+    remoteCatalogItems: List<RemoteGamePackCatalogItem> = emptyList(),
+    isStoreBusy: Boolean = false,
+    storeStatusMessageFa: String = "",
+    onInstallBuiltInGame: (packId: String) -> Unit = {},
+    onInstallAllBuiltInGames: () -> Unit = {},
+    onFetchRemoteCatalog: (String) -> Unit = {},
+    onDownloadRemotePack: (url: String, preferredName: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val palette = LocalXboxThemeColors.current
@@ -123,12 +139,16 @@ fun SubtitlePackFileEditorDialog(
         if (uri != null) onImportUri(uri)
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Files, 1=Cues, 2=Packs & Policy
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) } // 0=Files, 1=Cues, 2=Packs, 3=Store
     var rawFiles by remember { mutableStateOf<List<PackRawFileEntry>>(emptyList()) }
     var editingRawPath by remember { mutableStateOf<String?>(null) }
     var rawFileDraft by remember { mutableStateOf("") }
     var feedbackMsg by remember { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
+
+    var catalogUrlDraft by remember(remoteCatalogUrl) { mutableStateOf(remoteCatalogUrl) }
+    var directPackUrlDraft by remember { mutableStateOf("") }
+    var directPackNameDraft by remember { mutableStateOf("") }
 
     var showNewFileDialog by remember { mutableStateOf(false) }
     var newFileSection by remember { mutableStateOf(ZoneGroup.SUBTITLE) }
@@ -236,7 +256,8 @@ fun SubtitlePackFileEditorDialog(
                         val tabs = listOf(
                             0 to "فایل‌های پوشه (${rawFiles.size})",
                             1 to "ویرایش خطوط (${activeCues.size})",
-                            2 to "مخزن‌ها و سیاست (${installedPacks.size})"
+                            2 to "مخزن‌ها (${installedPacks.size})",
+                            3 to "فروشگاه ۸ بازی"
                         )
                         tabs.forEach { (idx, title) ->
                             val selected = selectedTab == idx
@@ -745,6 +766,270 @@ fun SubtitlePackFileEditorDialog(
                                                 IconButton(onClick = { onDeletePack(pack.packId) }) {
                                                     Icon(Icons.Filled.Delete, contentDescription = "حذف مخزن", tint = AlertRed)
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // TAB 3: GLOSSASUB-STYLE 8-GAME BUILT-IN LIBRARY + ONLINE PACK STORE + AUTO-LEARN
+                            3 -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    // Auto-Learn & SyncEngine v2 Banner
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.accent.copy(alpha = 0.12f))
+                                            .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "حافظه خودیادگیر هوشمند (Auto-Learn)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.accent
+                                            )
+                                            Text(
+                                                text = "هر خطی که زنده ترجمه شود خودکار در پوشه بازی ذخیره می‌شود تا دفعه بعد در ۰ms آفلاین نمایش داده شود (یادگرفته‌شده: ${scriptState.autoLearnedCount} خط • قفل همگام‌سازی: ${scriptState.syncConfidencePercent}٪)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                        Switch(
+                                            checked = autoLearnEnabled,
+                                            onCheckedChange = onToggleAutoLearn,
+                                            modifier = Modifier.testTag("store_auto_learn_switch")
+                                        )
+                                    }
+
+                                    if (storeStatusMessageFa.isNotBlank()) {
+                                        Text(
+                                            text = storeStatusMessageFa,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = SubtitleYellow,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SubtitleYellow.copy(alpha = 0.12f))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+
+                                    // 1-Tap Bulk Install all 8 games into isolated folders for stress testing
+                                    Button(
+                                        onClick = onInstallAllBuiltInGames,
+                                        enabled = !isStoreBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("install_all_8_games_btn")
+                                    ) {
+                                        if (isStoreBusy) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("در حال نصب پوشه‌های جداگانه...", fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("نصب یکجای هر ۸ بازی داخلی در پوشه‌های جداگانه (تست کامل)", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+
+                                    Text(
+                                        text = "کتابخانه داخلی ۸ بازی (پروفایل کادرها + رنگ گوینده + واژه‌نامه + بسته شروع سریع):",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.textPrimary
+                                    )
+
+                                    val installedById = remember(installedPacks) { installedPacks.associateBy { it.packId } }
+                                    GameLibraryCatalog.ALL_GAMES.forEach { entry ->
+                                        val installedSummary = installedById[entry.packId]
+                                        val isActive = scriptState.isLoaded && scriptState.activePackId == entry.packId
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isActive) palette.accent.copy(alpha = 0.18f) else Color(0xFF141E30))
+                                                .border(
+                                                    1.dp,
+                                                    if (isActive) palette.accent else palette.border,
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = "${entry.title} — ${entry.seriesFa}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isActive) palette.accent else Color.White
+                                                )
+                                                Text(
+                                                    text = entry.descriptionFa,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                                if (installedSummary != null) {
+                                                    Text(
+                                                        text = "✓ نصب‌شده (${installedSummary.totalCues} خط) • پوشه: game_subtitle_packs/${entry.packId}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.secondary
+                                                    )
+                                                }
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    if (installedSummary != null) {
+                                                        onActivatePack(entry.packId)
+                                                    } else {
+                                                        onInstallBuiltInGame(entry.packId)
+                                                    }
+                                                },
+                                                enabled = !isStoreBusy,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (isActive) palette.secondary else palette.accent,
+                                                    contentColor = Color.Black
+                                                ),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.testTag("store_game_btn_${entry.packId}")
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isActive -> "فعال ✓"
+                                                        installedSummary != null -> "انتخاب"
+                                                        else -> "نصب"
+                                                    },
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = palette.border)
+
+                                    // Online Pack Store / Remote JSON Catalog & Direct ZIP/RAR URL Downloader
+                                    Text(
+                                        text = "فروشگاه آنلاین و دانلود مستقیم بسته‌های کامل فارسی‌ساز (ZIP / RAR / OXT / JSON):",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.secondary
+                                    )
+                                    Text(
+                                        text = "برای افزودن فایل‌های کامل چندده‌هزار خطی، لینک مستقیم فایل ZIP/RAR زیرنویس یا لینک JSON مخزن خود را وارد کنید تا خودکار دانلود و در پوشه اختصاصی همان بازی نصب شود.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary
+                                    )
+
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        OutlinedTextField(
+                                            value = directPackUrlDraft,
+                                            onValueChange = { directPackUrlDraft = it },
+                                            label = { Text("لینک مستقیم فایل ZIP / RAR / OXT / SRT") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("store_direct_url_input")
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = directPackNameDraft,
+                                            onValueChange = { directPackNameDraft = it },
+                                            label = { Text("نام بازی (اختیاری)") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = { onDownloadRemotePack(directPackUrlDraft, directPackNameDraft) },
+                                            enabled = !isStoreBusy && directPackUrlDraft.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = Color.Black),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("store_direct_download_btn")
+                                        ) {
+                                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("دانلود و نصب", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        OutlinedTextField(
+                                            value = catalogUrlDraft,
+                                            onValueChange = { catalogUrlDraft = it },
+                                            label = { Text("لینک کاتالوگ JSON آنلاین (مثلاً GitHub Raw catalog.json)") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("store_catalog_url_input")
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onFetchRemoteCatalog(catalogUrlDraft) },
+                                        enabled = !isStoreBusy && catalogUrlDraft.isNotBlank(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("store_fetch_catalog_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("بارگذاری لیست بازی‌ها از مخزن آنلاین")
+                                    }
+
+                                    remoteCatalogItems.forEach { item ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF141E30))
+                                                .border(1.dp, palette.secondary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                .padding(10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = item.titleFa.ifBlank { item.title },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                val sizeLabel = if (item.sizeMb > 0f) {
+                                                    String.format("%.1f MB", item.sizeMb)
+                                                } else {
+                                                    "بسته آنلاین"
+                                                }
+                                                Text(
+                                                    text = "${item.cueCount} خط • $sizeLabel • ${item.descriptionFa}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                            Button(
+                                                onClick = { onDownloadRemotePack(item.downloadUrl, item.title) },
+                                                enabled = !isStoreBusy,
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text("دانلود", fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }

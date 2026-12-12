@@ -144,6 +144,10 @@ fun SettingsScreen(
         gameProfiles.firstOrNull { it.id == settings.activeGameProfileId }
     }
     var showPackFileEditor by remember { mutableStateOf(false) }
+    var packEditorInitialTab by remember { mutableStateOf(0) }
+    val remoteCatalogItems by viewModel.remoteCatalogItems.collectAsStateWithLifecycle()
+    val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
+    val storeStatusMessageFa by viewModel.storeStatusMessageFa.collectAsStateWithLifecycle()
     val xboxAccountState by viewModel.xboxAccountState.collectAsStateWithLifecycle()
 
     var showVoicePackServerSection by remember { mutableStateOf(false) }
@@ -1491,7 +1495,16 @@ fun SettingsScreen(
                     onSelectPackPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
                     onActivatePack = { packId -> viewModel.activateGameSubtitlePack(packId) },
                     onDeletePack = { packId -> viewModel.deleteGameSubtitlePack(packId) },
-                    onOpenFileEditor = { showPackFileEditor = true },
+                    onOpenFileEditor = {
+                        packEditorInitialTab = 0
+                        showPackFileEditor = true
+                    },
+                    onOpenStoreTab = {
+                        packEditorInitialTab = 3
+                        showPackFileEditor = true
+                    },
+                    autoLearnEnabled = settings.autoLearnEnabled,
+                    onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
                     onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
                     onStartTimed = { viewModel.startTimedSubtitleScript() },
                     onPauseTimed = { viewModel.pauseTimedSubtitleScript() },
@@ -1517,6 +1530,17 @@ fun SettingsScreen(
                         onDeletePack = { viewModel.deleteGameSubtitlePack(it) },
                         onSelectPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
                         onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
+                        initialTab = packEditorInitialTab,
+                        autoLearnEnabled = settings.autoLearnEnabled,
+                        onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
+                        remoteCatalogUrl = settings.remotePackCatalogUrl,
+                        remoteCatalogItems = remoteCatalogItems,
+                        isStoreBusy = isStoreBusy,
+                        storeStatusMessageFa = storeStatusMessageFa,
+                        onInstallBuiltInGame = { packId -> viewModel.installBuiltInGamePack(packId) },
+                        onInstallAllBuiltInGames = { viewModel.installAllBuiltInGamePacks() },
+                        onFetchRemoteCatalog = { url -> viewModel.fetchRemotePackCatalog(url) },
+                        onDownloadRemotePack = { url, name -> viewModel.downloadAndInstallRemotePack(url, name) },
                         onDismiss = { showPackFileEditor = false }
                     )
                 }

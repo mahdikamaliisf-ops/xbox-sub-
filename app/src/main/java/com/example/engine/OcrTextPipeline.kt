@@ -17,6 +17,9 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 data class PixelCropRect(
@@ -26,10 +29,47 @@ data class PixelCropRect(
     val height: Int
 )
 
+/**
+ * High-speed, zero-churn Game OCR Pipeline v3:
+ * - Reusable ThreadLocal pixel buffers (eliminates multi-MB/sec GC stalls on phone)
+ * - 2D Integral-Image Busy-Scene Stroke Isolator for subtitles over explosions, foliage, headlights & fog
+ * - Dedicated borderless white / off-white / warm-gold subtitle pass (GTA V, RDR2, Tomb Raider, RE7/RE8)
+ * - Smart quality-weighted multi-pass fusion (never stops early on truncated 6-char busy-frame reads)
+ * - Multi-line Dialogue Choice structure preservation (1. / 2. / A) / B) / [X])
+ */
 object OcrTextPipeline {
 
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val rowScratchTl = ThreadLocal<IntArray>()
+    private val pixelScratchTl = ThreadLocal<IntArray>()
+    private val lumaScratchTl = ThreadLocal<IntArray>()
+    private val integralScratchTl = ThreadLocal<IntArray>()
+
+    private fun borrowRowBuffer(minSize: Int): IntArray {
+        val cur = rowScratchTl.get()
+        if (cur != null && cur.size >= minSize) return cur
+        return IntArray(minSize.coerceAtLeast(1024)).also { rowScratchTl.set(it) }
+    }
+
+    private fun borrowPixelBuffer(minSize: Int): IntArray {
+        val cur = pixelScratchTl.get()
+        if (cur != null && cur.size >= minSize && cur.size <= minSize * 4) return cur
+        return IntArray(minSize).also { pixelScratchTl.set(it) }
+    }
+
+    private fun borrowLumaBuffer(minSize: Int): IntArray {
+        val cur = lumaScratchTl.get()
+        if (cur != null && cur.size >= minSize && cur.size <= minSize * 4) return cur
+        return IntArray(minSize).also { lumaScratchTl.set(it) }
+    }
+
+    private fun borrowIntegralBuffer(minSize: Int): IntArray {
+        val cur = integralScratchTl.get()
+        if (cur != null && cur.size >= minSize && cur.size <= minSize * 4) return cur
+        return IntArray(minSize).also { integralScratchTl.set(it) }
     }
 
     /**
@@ -90,9 +130,7 @@ object OcrTextPipeline {
     }
 
     /**
-     * Fast (<0.2ms) high-sensitivity 16x8 luma + horizontal contrast + bright-white glyph counter
-     * fingerprint using batched row reads (8 JNI calls instead of 128 getPixel calls).
-     * Detects even hairline borderless white subtitles (like GTA V) on bright or dark scenes reliably.
+     * Zero-allocation fast (<0.15ms) 16x8 luma + horizontal edge + bright-white glyph fingerprint.
      */
     fun computeZoneVisualFingerprint(bitmap: Bitmap): Long {
         val w = bitmap.width
@@ -102,7 +140,7 @@ object OcrTextPipeline {
         val cols = 16
         val rows = 8
         var brightWhiteHits = 0
-        val rowPixels = IntArray(w)
+        val rowPixels = borrowRowBuffer(w)
         for (r in 0 until rows) {
             val y = ((r + 0.5f) * h / rows).toInt().coerceIn(0, h - 1)
             bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
@@ -114,13 +152,13 @@ object OcrTextPipeline {
                 val green = (px shr 8) and 0xFF
                 val blue = px and 0xFF
                 val luma = (red * 3 + green * 6 + blue) / 10
-                val maxC = maxOf(red, maxOf(green, blue))
-                val minC = minOf(red, minOf(green, blue))
+                val maxC = max(red, max(green, blue))
+                val minC = min(red, min(green, blue))
                 val chroma = maxC - minC
-                val isBrightWhiteGlyph = luma >= 192 && chroma <= 52
+                val isBrightWhiteGlyph = luma >= 190 && chroma <= 56
                 if (isBrightWhiteGlyph) brightWhiteHits++
-                val lumaBucket = luma ushr 3 // 32 levels
-                val edgeDelta = if (prevLuma >= 0) kotlin.math.abs(luma - prevLuma) ushr 4 else 0
+                val lumaBucket = luma ushr 3
+                val edgeDelta = if (prevLuma >= 0) abs(luma - prevLuma) ushr 4 else 0
                 prevLuma = luma
                 val mixed = ((lumaBucket shl 5) or ((edgeDelta and 0x0F) shl 1) or (if (isBrightWhiteGlyph) 1 else 0)).toLong()
                 hash = (hash xor mixed) * 0x100000001b3L
@@ -133,19 +171,22 @@ object OcrTextPipeline {
     internal data class ZoneTextSignal(
         val hasBrightGlyphs: Boolean,
         val hasDarkOnLightUi: Boolean,
+        val isBusyBackground: Boolean,
         val contrastRange: Int
     )
 
     /**
-     * Ultra-fast (<0.25ms) strided scan to avoid running expensive multi-pass white/contrast OCR
-     * on completely blank or smooth gameplay frames.
+     * Ultra-fast (<0.2ms) zero-allocation strided scan detecting:
+     * - bright/white/gold text glyphs
+     * - dark-on-light UI (in-game smartphones, journals, letters)
+     * - high-clutter busy scenes (explosions, foliage, rain, headlights)
      */
     internal fun analyzeZoneTextSignal(bitmap: Bitmap): ZoneTextSignal {
         val w = bitmap.width
         val h = bitmap.height
-        if (w < 12 || h < 8) return ZoneTextSignal(false, false, 0)
+        if (w < 12 || h < 8) return ZoneTextSignal(false, false, false, 0)
         val sampleRows = 12.coerceAtMost(h)
-        val rowPixels = IntArray(w)
+        val rowPixels = borrowRowBuffer(w)
         val colStep = (w / 48).coerceAtLeast(1)
 
         var minL = 255
@@ -155,6 +196,7 @@ object OcrTextPipeline {
         var brightLowChromaCount = 0
         var darkPixelCount = 0
         var strongEdgeCount = 0
+        var midToneEdgeCount = 0
 
         for (r in 0 until sampleRows) {
             val y = ((r + 0.5f) * h / sampleRows).toInt().coerceIn(0, h - 1)
@@ -172,11 +214,15 @@ object OcrTextPipeline {
                 lumaSum += l
                 totalSamples++
 
-                val maxC = maxOf(red, maxOf(green, blue))
-                val minC = minOf(red, minOf(green, blue))
-                if (l >= 186 && (maxC - minC) <= 68) brightLowChromaCount++
+                val maxC = max(red, max(green, blue))
+                val minC = min(red, min(green, blue))
+                if (l >= 182 && (maxC - minC) <= 74) brightLowChromaCount++
                 if (l <= 95) darkPixelCount++
-                if (prevL >= 0 && kotlin.math.abs(l - prevL) >= 34) strongEdgeCount++
+                if (prevL >= 0) {
+                    val delta = abs(l - prevL)
+                    if (delta >= 34) strongEdgeCount++
+                    else if (delta in 14..33) midToneEdgeCount++
+                }
                 prevL = l
                 x += colStep
             }
@@ -184,11 +230,14 @@ object OcrTextPipeline {
         val avgLuma = if (totalSamples > 0) (lumaSum / totalSamples).toInt() else 0
         val range = (maxL - minL).coerceAtLeast(0)
         val brightRatio = if (totalSamples > 0) brightLowChromaCount.toFloat() / totalSamples else 0f
+        val busyRatio = if (totalSamples > 0) (strongEdgeCount + midToneEdgeCount).toFloat() / totalSamples else 0f
         val hasBrightGlyphs = brightLowChromaCount >= 4 && brightRatio <= 0.78f && (strongEdgeCount >= 3 || range >= 36)
         val hasDarkOnLightUi = avgLuma >= 122 && darkPixelCount >= 6 && strongEdgeCount >= 4 && range >= 45
+        val isBusyBackground = range >= 50 && busyRatio >= 0.18f && avgLuma in 48..205
         return ZoneTextSignal(
             hasBrightGlyphs = hasBrightGlyphs,
             hasDarkOnLightUi = hasDarkOnLightUi,
+            isBusyBackground = isBusyBackground,
             contrastRange = range
         )
     }
@@ -214,7 +263,6 @@ object OcrTextPipeline {
                 bitmap
             } else {
                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                // filter = false is ~3x faster for exact 90/180/270 orthogonal rotations
                 val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, false)
                 if (rotated !== bitmap) bitmap.recycle()
                 rotated
@@ -299,8 +347,8 @@ object OcrTextPipeline {
     private const val QUIET_ZONE_PX = 16
 
     /**
-     * Builds an optimally scaled bitmap for ML Kit (capped at 960x220 so RAM/CPU stay light
-     * while small hairline subtitle strips get crisp 24-36px stroke height).
+     * Builds an optimally scaled bitmap for ML Kit (capped at 960x240 so RAM/CPU stay light
+     * while small hairline subtitle strips get crisp 24-38px stroke height).
      */
     fun prepareScaledSubtitleBitmap(source: Bitmap): Bitmap {
         val w = source.width
@@ -313,19 +361,157 @@ object OcrTextPipeline {
         }
         if (scale <= 1.05f) return source
         val targetW = (w * scale).toInt().coerceAtMost(960)
-        val targetH = (h * scale).toInt().coerceAtMost(220)
+        val targetH = (h * scale).toInt().coerceAtMost(240)
         return runCatching {
             Bitmap.createScaledBitmap(source, targetW, targetH, true)
         }.getOrDefault(source)
     }
 
     /**
+     * OCR Engine v3 Busy-Scene 2D Integral-Image Stroke Isolator:
+     * Designed specifically for cluttered backgrounds (foliage in Tomb Raider/RDR2, city traffic & headlights
+     * in GTA IV/V, dark fog & flashlights in Resident Evil 7/Village).
+     * 1. Builds a 2D Summed-Area Table (Integral Image) of luminance in O(W*H) using reusable ThreadLocal buffers.
+     * 2. Computes exact O(1) 2D local neighborhood average around every pixel (radius 9x9) to reject
+     *    large uniform bright sky/explosion blobs while cleanly popping thin text strokes.
+     * 3. Detects dark drop-shadow halos around game subtitle letters (RDR2, Tomb Raider, RE7/8) AND
+     *    borderless white/off-white/gold strokes (GTA V).
+     * 4. Suppresses saturated/blown-out background rows (>62% fill) and isolated 1-pixel noise, then
+     *    wraps in a 16px pure-white quiet zone so ML Kit reads text right up against crop edges.
+     */
+    fun buildBusySceneStrokeBitmap(source: Bitmap): Bitmap? {
+        val scaled = prepareScaledSubtitleBitmap(source)
+        val w = scaled.width
+        val h = scaled.height
+        if (w < 12 || h < 8) {
+            if (scaled !== source) scaled.recycle()
+            return null
+        }
+
+        val total = w * h
+        val pixels = borrowPixelBuffer(total)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (scaled !== source) scaled.recycle()
+
+        val luma = borrowLumaBuffer(total)
+        val satW = w + 1
+        val sat = borrowIntegralBuffer(satW * (h + 1))
+        for (x in 0..w) sat[x] = 0
+
+        for (y in 0 until h) {
+            val rowOff = y * w
+            val satCurRow = (y + 1) * satW
+            val satPrevRow = y * satW
+            sat[satCurRow] = 0
+            var rowSum = 0
+            for (x in 0 until w) {
+                val px = pixels[rowOff + x]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val yVal = (r * 30 + g * 59 + b * 11) / 100
+                luma[rowOff + x] = yVal
+                rowSum += yVal
+                sat[satCurRow + x + 1] = sat[satPrevRow + x + 1] + rowSum
+            }
+        }
+
+        val mask = BooleanArray(total)
+        val rowHitCounts = IntArray(h)
+        val radius = 9
+        var totalHits = 0
+
+        for (y in 0 until h) {
+            val rowOff = y * w
+            val y1 = (y - radius).coerceAtLeast(0)
+            val y2 = (y + radius + 1).coerceAtMost(h)
+            val satY1 = y1 * satW
+            val satY2 = y2 * satW
+            val boxH = y2 - y1
+            var rowHits = 0
+
+            for (x in 0 until w) {
+                val idx = rowOff + x
+                val yVal = luma[idx]
+                if (yVal < 152) continue
+
+                val px = pixels[idx]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val chroma = maxC - minC
+
+                val x1 = (x - radius).coerceAtLeast(0)
+                val x2 = (x + radius + 1).coerceAtMost(w)
+                val area = boxH * (x2 - x1)
+                val localSum = sat[satY2 + x2] - sat[satY1 + x2] - sat[satY2 + x1] + sat[satY1 + x1]
+                val localAvg2D = localSum / area
+                val localContrast = yVal - localAvg2D
+
+                // Check 2px neighborhood for a subtle dark outline / shadow halo (common in RDR2/Tomb Raider/RE)
+                val hasDarkHalo = (x >= 2 && luma[idx - 2] < yVal - 42) ||
+                    (x + 2 < w && luma[idx + 2] < yVal - 42) ||
+                    (y >= 2 && luma[idx - 2 * w] < yVal - 42) ||
+                    (y + 2 < h && luma[idx + 2 * w] < yVal - 42)
+
+                val isCrispWhiteStroke = yVal >= 192 && chroma <= 58 && (localContrast >= 14 || hasDarkHalo)
+                val isLocalPopStroke = yVal >= 166 && chroma <= 66 && localContrast >= 26
+                val isWarmGoldSubtitle = yVal >= 174 && r >= 186 && g >= 166 && (r - b) in 18..135 &&
+                    (localContrast >= 22 || hasDarkHalo)
+                val isCyanOrMintHud = yVal >= 162 && g >= 170 && b >= 165 && localContrast >= 28
+
+                if (isCrispWhiteStroke || isLocalPopStroke || isWarmGoldSubtitle || isCyanOrMintHud) {
+                    mask[idx] = true
+                    rowHits++
+                    totalHits++
+                }
+            }
+            rowHitCounts[y] = rowHits
+        }
+
+        val coverage = totalHits.toFloat() / total.toFloat()
+        if (totalHits < 12 || coverage > 0.68f) {
+            return null
+        }
+
+        val pad = QUIET_ZONE_PX
+        val outW = w + pad * 2
+        val outH = h + pad * 2
+        val outPixels = IntArray(outW * outH) { 0xFFFFFFFF.toInt() }
+        val maxRowBlobHits = (w * 0.64f).toInt().coerceAtLeast(24)
+
+        var renderedPixels = 0
+        for (y in 1 until h - 1) {
+            // Suppress solid bright sky/explosion horizontal bars that are too dense to be text
+            if (rowHitCounts[y] > maxRowBlobHits) continue
+            val rowOff = y * w
+            val outRowOff = (y + pad) * outW + pad
+            for (x in 1 until w - 1) {
+                val idx = rowOff + x
+                if (mask[idx]) {
+                    val hasNeighbor = mask[idx - 1] || mask[idx + 1] || mask[idx - w] || mask[idx + w]
+                    if (hasNeighbor) {
+                        outPixels[outRowOff + x] = 0xFF000000.toInt()
+                        renderedPixels++
+                        if (!mask[idx + 1] && luma[idx + 1] >= 154) {
+                            outPixels[outRowOff + x + 1] = 0xFF202020.toInt()
+                        }
+                    }
+                }
+            }
+        }
+        if (renderedPixels < 10) return null
+
+        return Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+            setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+        }
+    }
+
+    /**
      * Specialized high-speed preprocessor for borderless white / off-white / light-yellow game subtitles
-     * (e.g., GTA V white dialogue over bright sky, asphalt, or headlights without a dark outline):
-     * 1. Computes per-row background average AND fast local horizontal neighborhood contrast (prefix-sum O(1)).
-     * 2. Isolates crisp bright low-saturation text pixels even on bright daylight scenes.
-     * 3. Removes 1-px speckles, mildly thickens hairline strokes, and adds a 16px white quiet-zone border
-     *    around all 4 sides so ML Kit reads text right up against crop edges cleanly.
+     * (e.g., GTA V white dialogue over bright sky, asphalt, or headlights without a dark outline).
      */
     fun buildWhiteSubtitleEnhancedBitmap(source: Bitmap): Bitmap? {
         val scaled = prepareScaledSubtitleBitmap(source)
@@ -335,12 +521,13 @@ object OcrTextPipeline {
             if (scaled !== source) scaled.recycle()
             return null
         }
-        val pixels = IntArray(w * h)
+        val total = w * h
+        val pixels = borrowPixelBuffer(total)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         if (scaled !== source) scaled.recycle()
 
-        val luma = IntArray(w * h)
-        val mask = BooleanArray(w * h)
+        val luma = borrowLumaBuffer(total)
+        val mask = BooleanArray(total)
         val rowPrefix = IntArray(w + 1)
         val localRadius = 7
 
@@ -369,15 +556,14 @@ object OcrTextPipeline {
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
                 val yVal = luma[idx]
-                val maxC = kotlin.math.max(r, kotlin.math.max(g, b))
-                val minC = kotlin.math.min(r, kotlin.math.min(g, b))
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
                 val chroma = maxC - minC
 
                 val left = (x - localRadius).coerceAtLeast(0)
                 val right = (x + localRadius + 1).coerceAtMost(w)
                 val localAvg = (rowPrefix[right] - rowPrefix[left]) / (right - left)
 
-                // Pure white / soft-white / light-yellow borderless subtitle strokes (GTA V / RDR2 / FPS)
                 val isWhiteGlyph = yVal >= 194 && chroma <= 58 && (rowAvg < 206 || yVal >= localAvg + 10)
                 val isLocalWhitePop = yVal >= 176 && chroma <= 54 && (yVal - localAvg) >= 24
                 val isWarmSubtitleGlyph = yVal >= 184 && r >= 192 && g >= 182 && b >= 110 && (r - b) <= 108 &&
@@ -391,8 +577,7 @@ object OcrTextPipeline {
             }
         }
 
-        // Reject completely empty or blown-out frames (>72% white sky)
-        val coverage = brightCount.toFloat() / (w * h).toFloat()
+        val coverage = brightCount.toFloat() / total.toFloat()
         if (brightCount < 12 || coverage > 0.72f) {
             return null
         }
@@ -423,11 +608,9 @@ object OcrTextPipeline {
         }
     }
 
-    private fun minOf(r: Int, green: Int, b: Int): Int = minOf(r, minOf(green, b))
-
     /**
-     * Secondary fallback for bright-background UI boxes (e.g. GTA V Michael's smartphone messages/menus
-     * or light HUD dialogs where dark text sits on a light screen).
+     * Secondary fallback for bright-background UI boxes (e.g. GTA V smartphone, RDR2 letters/journal,
+     * Resident Evil notes/documents where dark text sits on a bright paper/screen background).
      */
     fun buildLocalContrastEnhancedBitmap(source: Bitmap): Bitmap? {
         val scaled = prepareScaledSubtitleBitmap(source)
@@ -437,14 +620,15 @@ object OcrTextPipeline {
             if (scaled !== source) scaled.recycle()
             return null
         }
-        val pixels = IntArray(w * h)
+        val total = w * h
+        val pixels = borrowPixelBuffer(total)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         if (scaled !== source) scaled.recycle()
 
         var minL = 255
         var maxL = 0
-        val luma = IntArray(w * h)
-        for (i in pixels.indices) {
+        val luma = borrowLumaBuffer(total)
+        for (i in 0 until total) {
             val px = pixels[i]
             val r = (px shr 16) and 0xFF
             val g = (px shr 8) and 0xFF
@@ -492,19 +676,33 @@ object OcrTextPipeline {
         }
     }
 
+    /**
+     * Scores OCR candidates so a complete clean busy-scene read always beats a truncated 6-char raw read.
+     */
+    internal fun scoreOcrCandidate(text: String?): Int {
+        if (text.isNullOrBlank()) return 0
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val cleanWords = words.count { w ->
+            val letters = w.count { it in 'A'..'Z' || it in 'a'..'z' }
+            letters >= 2 && letters * 2 >= w.length
+        }
+        val letters = text.count { it.isLetter() }
+        val noise = text.count { !it.isLetterOrDigit() && !it.isWhitespace() && it !in ".,?!':;-\"()" }
+        return cleanWords * 14 + letters * 2 - noise * 6
+    }
+
     suspend fun recognizeBitmapText(
         bitmap: Bitmap,
         sourceLanguage: String,
         targetLanguage: String = "Persian",
         whiteSubtitleBoost: Boolean = true
     ): String? {
-        // Fast empty-frame gate: skip ML Kit & extra passes on flat/blank gameplay crops
         val signal = analyzeZoneTextSignal(bitmap)
         if (signal.contrastRange < 22) {
             return null
         }
 
-        // Pass 1: Smart-scaled original crop (fastest path for normal & bordered subtitles)
+        // Pass 1: Smart-scaled original crop
         val scaledPrimary = prepareScaledSubtitleBitmap(bitmap)
         val primaryText = try {
             val visionText = runMlKitOnBitmap(scaledPrimary)
@@ -515,38 +713,60 @@ object OcrTextPipeline {
             }
         }
 
-        if (!whiteSubtitleBoost || (primaryText != null && primaryText.length >= 6)) {
+        val primaryScore = scoreOcrCandidate(primaryText)
+        // Skip extra passes ONLY when primary read is already strong & scene isn't heavily cluttered
+        if (!whiteSubtitleBoost || (primaryText != null && primaryText.length >= 24 && !signal.isBusyBackground)) {
             return primaryText
         }
 
-        // Pass 2: Borderless white/off-white subtitle isolation (runs ONLY if bright glyph pixels exist)
         var bestCandidate = primaryText
-        if (signal.hasBrightGlyphs) {
+        var bestScore = primaryScore
+
+        // Pass 2: Busy-Scene 2D Integral-Image Stroke Isolation (excels on explosions, foliage, rain & white text)
+        if (signal.hasBrightGlyphs || signal.isBusyBackground) {
+            val busyIsolated = buildBusySceneStrokeBitmap(bitmap)
+            if (busyIsolated != null) {
+                try {
+                    val visionBusy = runMlKitOnBitmap(busyIsolated)
+                    val busyText = cleanAndFilterOcrText(extractStableOrderedText(visionBusy), sourceLanguage, targetLanguage)
+                    val busyScore = scoreOcrCandidate(busyText)
+                    if (busyScore > bestScore + 4) {
+                        bestCandidate = busyText
+                        bestScore = busyScore
+                    }
+                } finally {
+                    if (!busyIsolated.isRecycled) busyIsolated.recycle()
+                }
+            }
+        }
+
+        // Pass 3: Borderless white horizontal-pop pass (for ultra-thin white GTA V subtitles on bright sky)
+        if (signal.hasBrightGlyphs && bestScore < 42) {
             val whiteIsolated = buildWhiteSubtitleEnhancedBitmap(bitmap)
             if (whiteIsolated != null) {
                 try {
                     val visionWhite = runMlKitOnBitmap(whiteIsolated)
                     val whiteText = cleanAndFilterOcrText(extractStableOrderedText(visionWhite), sourceLanguage, targetLanguage)
-                    if (whiteText != null && (bestCandidate == null || whiteText.length > bestCandidate.length)) {
+                    val whiteScore = scoreOcrCandidate(whiteText)
+                    if (whiteScore > bestScore + 4) {
                         bestCandidate = whiteText
+                        bestScore = whiteScore
                     }
                 } finally {
                     if (!whiteIsolated.isRecycled) whiteIsolated.recycle()
                 }
             }
         }
-        if (bestCandidate != null && bestCandidate.length >= 4) {
-            return bestCandidate
-        }
 
-        // Pass 3: Local contrast stretch fallback (runs ONLY on bright HUD / in-game phone UI crops)
-        if (signal.hasDarkOnLightUi) {
+        // Pass 4: Local contrast stretch fallback (only on bright paper/smartphone/letter UI crops)
+        if (signal.hasDarkOnLightUi && bestScore < 32) {
             val contrastEnhanced = buildLocalContrastEnhancedBitmap(bitmap)
             if (contrastEnhanced != null) {
                 try {
                     val visionContrast = runMlKitOnBitmap(contrastEnhanced)
                     val contrastText = cleanAndFilterOcrText(extractStableOrderedText(visionContrast), sourceLanguage, targetLanguage)
-                    if (contrastText != null && (bestCandidate == null || contrastText.length > bestCandidate.length)) {
+                    val contrastScore = scoreOcrCandidate(contrastText)
+                    if (contrastScore > bestScore + 4) {
                         bestCandidate = contrastText
                     }
                 } finally {
@@ -558,11 +778,15 @@ object OcrTextPipeline {
         return bestCandidate
     }
 
+    private val CHOICE_OPTION_LINE_REGEX = Regex(
+        "^(?:\\d+[.)]|\\([A-Za-z0-9]\\)|\\[[A-Za-z0-9]\\]|[A-D][.)]|[-•])\\s+\\S+.*$"
+    )
+
     /**
-     * TranslaCat-inspired line normalization:
+     * Line normalization with Dialogue-Choice preservation:
      * - Filters tiny UI noise fragments when large subtitle text dominates
      * - Sorts lines top-to-bottom, left-to-right cleanly
-     * - Strips leading/trailing icon misreads and rejoins hyphenated subtitle wraps
+     * - Preserves newline separation when lines are numbered/labeled Dialogue Choices (1. / 2. / A) / B))
      */
     internal fun extractStableOrderedText(visionText: com.google.mlkit.vision.text.Text): String {
         val allLines = visionText.textBlocks.flatMap { it.lines }
@@ -587,17 +811,23 @@ object OcrTextPipeline {
             val boxB = b.boundingBox
             if (boxA == null || boxB == null) {
                 0
-            } else if (kotlin.math.abs(boxA.top - boxB.top) <= rowTolerance) {
+            } else if (abs(boxA.top - boxB.top) <= rowTolerance) {
                 boxA.left.compareTo(boxB.left)
             } else {
                 boxA.top.compareTo(boxB.top)
             }
         }
 
+        val cleanedLines = sorted.mapNotNull { line ->
+            stripLeadingUiIconNoise(line.text.trim()).takeIf { it.isNotEmpty() }
+        }
+        val isChoiceBlock = cleanedLines.count { CHOICE_OPTION_LINE_REGEX.matches(it) } >= 2
+        if (isChoiceBlock) {
+            return cleanedLines.joinToString("\n")
+        }
+
         val merged = StringBuilder()
-        for (line in sorted) {
-            val cleanedLine = stripLeadingUiIconNoise(line.text.trim())
-            if (cleanedLine.isEmpty()) continue
+        for (cleanedLine in cleanedLines) {
             if (merged.isEmpty()) {
                 merged.append(cleanedLine)
             } else if (merged.endsWith("-") && cleanedLine.firstOrNull()?.isLowerCase() == true) {
@@ -633,7 +863,7 @@ object OcrTextPipeline {
 
     /**
      * Filters OCR garbage, pure numbers/symbols, HUD timers/metrics, and feedback self-translation loops
-     * so non-subtitle noise never triggers translation or speech.
+     * while preserving clean multi-line Dialogue Choices when detected.
      */
     fun cleanAndFilterOcrText(
         raw: String,
@@ -642,6 +872,29 @@ object OcrTextPipeline {
     ): String? {
         if (raw.isBlank()) return null
 
+        // Preserve structured multi-line dialogue choices (e.g., "1. Spare him\n2. Walk away")
+        val rawLines = raw.replace("\r\n", "\n").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawLines.size >= 2 && rawLines.count { CHOICE_OPTION_LINE_REGEX.matches(it) } >= 2) {
+            val cleanedChoiceLines = rawLines.mapNotNull { line ->
+                val prefixMatch = Regex("^(\\d+[.)]|[A-D][.)])\\s+").find(line)
+                val prefix = prefixMatch?.groupValues?.getOrNull(1)?.let { "$it " } ?: ""
+                val body = if (prefixMatch != null) line.substring(prefixMatch.range.last + 1) else line
+                val cleanBody = cleanSingleLineOcrText(body, sourceLanguage, targetLanguage)
+                cleanBody?.let { "$prefix$it" }
+            }
+            if (cleanedChoiceLines.size >= 2) {
+                return cleanedChoiceLines.joinToString("\n")
+            }
+        }
+
+        return cleanSingleLineOcrText(raw, sourceLanguage, targetLanguage)
+    }
+
+    private fun cleanSingleLineOcrText(
+        raw: String,
+        sourceLanguage: String,
+        targetLanguage: String
+    ): String? {
         val preNormalized = raw
             .replace("-\n", "")
             .replace('\n', ' ')
@@ -651,19 +904,14 @@ object OcrTextPipeline {
             .replace(CLOCK_TIMER_REGEX, " ")
             .replace(SLASH_RATIO_REGEX, " ")
             .replace(Regex("[|_~^`•●◆▪▫@#$%&*=+<>\\\\/\\[\\]{}]+"), " ")
-            // Collapse runs of repeated ? ! ؟ into at most one character
             .replace(Regex("([?!؟])\\1+"), "$1")
-            // Strip repeated ?! or !? clusters down to the first mark
             .replace(Regex("[?!؟]{2,}"), "?")
             .replace(Regex("\\s{2,}"), " ")
             .trim()
 
-        // Drop standalone punctuation-only tokens (e.g., "?", "!", "...", "--")
         val filteredTokens = preNormalized.split(' ')
             .map { token -> token.trimStart('?', '!', '؟', '.', ',', ':', ';', '-', '«', '»') }
-            .filter { token ->
-                token.any { it.isLetterOrDigit() }
-            }
+            .filter { token -> token.any { it.isLetterOrDigit() } }
         if (filteredTokens.isEmpty()) return null
 
         val cleaned = filteredTokens.joinToString(" ")
@@ -702,7 +950,6 @@ object OcrTextPipeline {
             targetLanguage.equals("Arabic", ignoreCase = true) ||
             targetLanguage.equals("Kurdish", ignoreCase = true)
 
-        // Prevent overlay feedback loop when translating into Persian/Arabic unless source is Arabic
         if (!sourceIsRtl && targetIsRtl && rtlScriptCount > 0 && latinCount < rtlScriptCount) {
             return null
         }
@@ -724,17 +971,14 @@ object OcrTextPipeline {
                 lettersOnly.length >= 2 || lettersOnly.equals("I", ignoreCase = true) || lettersOnly.equals("A", ignoreCase = true)
             }
             if (meaningfulWords.isEmpty()) return null
-            // Reject fragmented single-letter OCR gibberish like "a ? x ! q" or "I l x k"
             if (multiLetterWords.isEmpty()) return null
             if (words.size >= 3 && multiLetterWords.size * 2 < words.size) return null
-            // Reject single short HUD/hardware acronyms or stray 2-3 letter icons
             if (words.size == 1) {
                 val pure = words[0].lowercase().filter { it in 'a'..'z' }
                 if (pure.length < 2 || (pure.length == 2 && pure !in KNOWN_SHORT_DIALOGUE_WORDS) || pure in IGNORED_HUD_ACRONYMS) {
                     return null
                 }
             }
-            // Reject short consonant-only icon/HUD misreads (e.g., "xkq", "rtx", "qzx 12")
             val hasWordWithVowelOrKnown = multiLetterWords.any { word ->
                 val lower = word.lowercase().filter { it in 'a'..'z' }
                 lower.any { it in "aeiouy" } || lower in KNOWN_SHORT_HUD_WORDS

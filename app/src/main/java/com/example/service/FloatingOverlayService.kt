@@ -40,6 +40,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.engine.SpeakerColorFormatter
 import com.example.model.AppFontChoice
 import com.example.model.AppSettingsState
 import com.example.model.GameZoneProfile
@@ -1029,15 +1030,22 @@ class FloatingOverlayService : Service() {
         val alphaByte = (s.phoneBoxBgOpacity.coerceIn(0f, 1f) * 255).toInt()
         val rgbBg = (s.phoneBoxBgColorHex.toInt() and 0x00FFFFFF) or (alphaByte shl 24)
 
-        frame.background = GradientDrawable().apply {
-            setColor(rgbBg)
-            cornerRadius = 12 * dp
-            setStroke((1 * dp).toInt(), Color.parseColor("#5500D26A"))
+        val bgTag = "$rgbBg:${s.phoneBoxFont.id}:${s.phoneBoxFontSizeSp}:${s.phoneBoxTextColorHex}"
+        if (frame.tag != bgTag) {
+            frame.tag = bgTag
+            frame.background = GradientDrawable().apply {
+                setColor(rgbBg)
+                cornerRadius = 12 * dp
+                setStroke((1 * dp).toInt(), Color.parseColor("#5500D26A"))
+            }
+            tv.setTextColor(s.phoneBoxTextColorHex.toInt())
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, s.phoneBoxFontSizeSp.coerceIn(12f, 34f))
+            tv.typeface = resolveTypeface(s.phoneBoxFont)
         }
-        tv.text = combined
-        tv.setTextColor(s.phoneBoxTextColorHex.toInt())
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, s.phoneBoxFontSizeSp.coerceIn(12f, 34f))
-        tv.typeface = resolveTypeface(s.phoneBoxFont)
+        val formatted = SpeakerColorFormatter.formatSpannable(combined, s.phoneBoxTextColorHex.toInt())
+        if (tv.text?.toString() != formatted.toString()) {
+            tv.text = formatted
+        }
         tv.visibility = View.VISIBLE
         frame.visibility = View.VISIBLE
 

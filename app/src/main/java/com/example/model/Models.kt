@@ -333,57 +333,21 @@ data class GameZoneProfile(
         const val ID_GTA_V = "GTA_V"
         const val ID_STORY_RDR2 = "STORY_RDR2"
 
-        fun builtInPresets(): List<GameZoneProfile> = listOf(
-            GameZoneProfile(
-                id = ID_STANDARD,
-                name = "عمومی استاندارد",
-                subtitleFa = "زیرنویس پایین + راهنما و هدف بالا",
-                isBuiltIn = true,
-                phoneZones = ZoneConfig.defaults(),
-                tvLayouts = TvGroupLayoutSpec.defaults()
-            ),
-            GameZoneProfile(
-                id = ID_GTA_V,
-                name = "GTA V (کامل)",
-                subtitleFa = "مخزن فارسی پیش‌فرض GTA V • دیالوگ + راهنما + گوشی مایکل",
-                isBuiltIn = true,
-                phoneZones = listOf(
-                    ZoneConfig(1, ZoneGroup.SUBTITLE, true, 0.10f, 0.78f, 0.80f, 0.16f),
-                    ZoneConfig(2, ZoneGroup.GUIDE, true, 0.02f, 0.03f, 0.34f, 0.22f, ttsEnabled = false),
-                    ZoneConfig(3, ZoneGroup.OBJECTIVE, true, 0.72f, 0.45f, 0.26f, 0.44f, ttsEnabled = false),
-                    ZoneConfig(4, ZoneGroup.FREE, false, 0.64f, 0.04f, 0.34f, 0.18f)
-                ),
-                tvLayouts = listOf(
-                    TvGroupLayoutSpec(ZoneGroup.SUBTITLE, true, 0.12f, 0.82f, 0.76f, 0.14f, 30f),
-                    TvGroupLayoutSpec(ZoneGroup.GUIDE, true, 0.02f, 0.03f, 0.34f, 0.19f, 20f),
-                    TvGroupLayoutSpec(ZoneGroup.OBJECTIVE, true, 0.74f, 0.46f, 0.23f, 0.42f, 19f),
-                    TvGroupLayoutSpec(ZoneGroup.FREE, true, 0.66f, 0.04f, 0.31f, 0.16f, 20f)
-                ),
-                linkedPackId = com.example.engine.GameSubtitlePackRepository.DEFAULT_GTA_V_PACK_ID,
-                packFolderName = "game_subtitle_packs/${com.example.engine.GameSubtitlePackRepository.DEFAULT_GTA_V_PACK_ID}",
-                packCueCount = 250,
-                packSectionsSummary = "دیالوگ • راهنما • گوشی/هدف • منو",
-                packTranslationPolicy = PackTranslationPolicy.PACK_FIRST_THEN_LIVE
-            ),
-            GameZoneProfile(
-                id = ID_STORY_RDR2,
-                name = "داستانی / RDR2",
-                subtitleFa = "زیرنویس عریض سینمایی + راهنمای گوشه بالا چپ",
-                isBuiltIn = true,
-                phoneZones = listOf(
-                    ZoneConfig(1, ZoneGroup.SUBTITLE, true, 0.06f, 0.76f, 0.88f, 0.18f),
-                    ZoneConfig(2, ZoneGroup.GUIDE, true, 0.02f, 0.04f, 0.38f, 0.18f, ttsEnabled = false),
-                    ZoneConfig(3, ZoneGroup.OBJECTIVE, false, 0.60f, 0.04f, 0.38f, 0.18f, ttsEnabled = false),
-                    ZoneConfig(4, ZoneGroup.FREE, false, 0.18f, 0.42f, 0.64f, 0.18f)
-                ),
-                tvLayouts = listOf(
-                    TvGroupLayoutSpec(ZoneGroup.SUBTITLE, true, 0.08f, 0.80f, 0.84f, 0.16f, 32f),
-                    TvGroupLayoutSpec(ZoneGroup.GUIDE, true, 0.03f, 0.05f, 0.36f, 0.16f, 21f),
-                    TvGroupLayoutSpec(ZoneGroup.OBJECTIVE, true, 0.62f, 0.05f, 0.35f, 0.16f, 21f),
-                    TvGroupLayoutSpec(ZoneGroup.FREE, false, 0.20f, 0.40f, 0.60f, 0.20f, 21f)
+        fun builtInPresets(): List<GameZoneProfile> = buildList {
+            add(
+                GameZoneProfile(
+                    id = ID_STANDARD,
+                    name = "عمومی استاندارد",
+                    subtitleFa = "زیرنویس پایین + راهنما و هدف بالا",
+                    isBuiltIn = true,
+                    phoneZones = ZoneConfig.defaults(),
+                    tvLayouts = TvGroupLayoutSpec.defaults()
                 )
             )
-        )
+            com.example.engine.GameLibraryCatalog.ALL_GAMES.forEach { entry ->
+                add(entry.toGameZoneProfile())
+            }
+        }
 
         fun fromJsonArray(raw: String): List<GameZoneProfile> {
             val arr = JSONArray(raw)
@@ -697,6 +661,8 @@ data class AppSettingsState(
     val saveRawTextInHistory: Boolean = false,
     val currentGameTitle: String = "بازی عمومی",
     val activeGameProfileId: String = GameZoneProfile.ID_STANDARD,
+    val autoLearnEnabled: Boolean = true,
+    val remotePackCatalogUrl: String = "",
     val rememberLastTab: Boolean = true,
     val lastSelectedTab: Int = 0
 ) {

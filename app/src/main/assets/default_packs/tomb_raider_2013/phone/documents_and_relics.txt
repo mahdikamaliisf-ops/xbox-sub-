@@ -1,0 +1,18 @@
+Document - Lara's Journal: Shipwrecked | سند - دفترچه لارا: کشتی اندورنس در طوفان غرق شد؛ باید بقیه خدمه را پیدا کنم و از این جزیره نفرین‌شده جان سالم به در ببرم.
+Document - Mathias: Lost in the Fog | سند - یادداشت ماتیاس: هیچ کشتی و هواپیمایی نمی‌تواند از یاماتای بگریزد؛ تنها راه رهایی، آرام کردن خشم ملکه خورشید هیمیکو است.
+Document - Ancient Scrolls: The Stormguard | سند - طومار کهن: محافظان طوفان قسم خورده‌اند تا ابد از معبد هیمیکو پاسداری کنند.
+Relic - Antique Fan | اثر باستانی - بادبزن عتیقه: متعلق به دوران امپراتوری باستان یاماتای؛ برای سرنخ مخفی آن را بچرخانید.
+Relic - Jade Horse | اثر باستانی - اسب یشمی: هدیه بازرگانان قدیمی به دربار ملکه خورشید.
+Search for the Endurance crew | به دنبال خدمه کشتی اندورنس بگردید.
+Reach the radio tower at the mountain peak | خود را به برج رادیویی در قله کوه برسانید.
+Rescue Sam from the Solarii Fortress | سم را از قلعه سولاری‌ها نجات دهید.
+Base Camp | کمپ اصلی
+Fast Travel | سفر سریع
+Skills | مهارت‌ها
+Gear | تجهیزات
+Map | نقشه
+Documents | اسناد و نامه‌ها
+Relics | آثار باستانی
+Continue | ادامه بازی
+Load Game | بارگذاری
+Options | تنظیمات

@@ -1,0 +1,20 @@
+Letter from Mary Linton | نامه از مری لینتون: آرتور عزیز، می‌دانم خیلی وقت است ننوشته‌ام اما برادرم جیمی دوباره به دردسر افتاده و فقط از تو کمک می‌خواهم.
+Arthur's Journal Entry | یادداشت دفترچه آرتور: بعد از فاجعه بلک‌واتر، همه به هم مشکوک شده‌اند. داچ مدام از تاهیتی حرف می‌زند اما به نظر می‌رسد قانون هر روز به ما نزدیک‌تر می‌شود.
+Treasure Map - Jack Hall Gang | نقشه گنج دارودسته جک هال: در نزدیکی صخره کالیبان، میان دو برج سنگی به دنبال سنگ شل بگردید.
+Bounty Poster - Benedict Allbright | اعلان جایزه: بندیکت آلبرایت، فروشنده معجون‌های تقلبی، آخرین بار در دره شمال ولنتاین دیده شده است.
+Newspaper - Blackwater Ledger | روزنامه بلک‌واتر: سرقت خونین کشتی در بلک‌واتر ده‌ها کشته بر جای گذاشت؛ مأموران پینکرتون تعقیب دارودسته ون در لیند را آغاز کردند.
+Stranger Mission: Arcadia for Amateurs | مأموریت غریبه: عکاس حیات‌وحش — به آلبرت میسون کمک کنید از حیوانات وحشی عکس بگیرد.
+Stranger Mission: The Noblest of Men, and a Woman | مأموریت غریبه: نجیب‌ترین مردان و یک زن — سراغ هفت‌تیرکش‌های افسانه‌ای قدیم بروید.
+Stranger Mission: A Bright Bouncing Boy | مأموریت غریبه: آزمایشگاه مارکو دراگیچ — در آزمایش قایق کنترلی کمک کنید.
+Stranger Mission: The Veteran | مأموریت غریبه: کهنه‌سرباز همیش سینکلر — اسب فراری او را نزدیک دریاچه اوکرگ پیدا کنید.
+Camp Request: Pipe for Dutch | درخواست اردوگاه: یک پیپ برای داچ پیدا کنید.
+Camp Request: Thimble for Jack | درخواست اردوگاه: یک انگشتانه برای جک پیدا کنید.
+Return to camp at Horseshoe Overlook | به اردوگاه در تپه نعل اسب برگردید.
+Ride to Valentine with Uncle and the girls | همراه آنکل و دخترها به سمت ولنتاین بتازید.
+Track the legendary bear with Hosea | همراه هوزیا رد خرس افسانه‌ای را بزنید.
+Search the cabin for clues | کلبه را برای پیدا کردن سرنخ بگردید.
+Escape the law and lose your wanted level | از دست قانون فرار کنید و تعقیب را تمام کنید.
+Deliver the stagecoach to the fence at Emerald Ranch | دلیجان را به مالخر مزرعه امرالد تحویل دهید.
+Investigate the mysterious campfire | آتش مرموز کنار جاده را بررسی کنید.
+Help the stranger bitten by a snake | به غریبه‌ای که مار نیشش زده کمک کنید.
+Read the letter inside the lockbox | نامه داخل صندوقچه قفل‌دار را بخوانید.

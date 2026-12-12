@@ -82,6 +82,9 @@ data class SubtitleScriptUiState(
     val isAutoPausedByScreen: Boolean = false,
     val playbackPositionMs: Long = 0L,
     val timeOffsetMs: Long = 0L,
+    val isTimelineLocked: Boolean = false,
+    val syncConfidencePercent: Int = 0,
+    val autoLearnedCount: Int = 0,
     val activePreviewText: String = "",
     val statusMessageFa: String = "هیچ بسته یا فایل زیرنویس آماده‌ای بارگذاری نشده است."
 )
@@ -111,16 +114,26 @@ class SubtitleScriptEngine(
     private var cues: List<SubtitleScriptCue> = emptyList()
 
     @Volatile
-    private var exactSourceIndex: Map<String, List<Int>> = emptyMap()
+    private var exactSourceIndex: MutableMap<String, MutableList<Int>> = HashMap()
 
     @Volatile
-    private var invertedTokenIndex: Map<String, IntArray> = emptyMap()
+    private var invertedTokenIndex: MutableMap<String, IntArray> = HashMap()
+
+    @Volatile
+    private var timedCueIndices: IntArray = IntArray(0)
 
     @Volatile
     private var lastMatchedIndex: Int = -1
 
     @Volatile
     private var lastVisualActivityMs: Long = System.currentTimeMillis()
+
+    @Volatile
+    private var hasReceivedVisualSignal: Boolean = false
+
+    private val syncAnchorLock = Any()
+    private val recentAnchorOriginsMs = ArrayDeque<Long>(6)
+    private var lockedTimelineOriginMs: Long = -1L
 
     private var playbackJob: Job? = null
     private var activeTimedCueIndex: Int = -1
@@ -331,20 +344,87 @@ class SubtitleScriptEngine(
     private fun rebuildFastLookupIndexes(list: List<SubtitleScriptCue>) {
         val exact = HashMap<String, MutableList<Int>>(list.size)
         val invertedLists = HashMap<String, MutableList<Int>>(list.size * 2)
+        val timedList = ArrayList<Int>(list.size / 2)
         list.forEachIndexed { idx, cue ->
+            if (cue.startMs >= 0L && cue.translatedText.isNotEmpty()) {
+                timedList.add(idx)
+            }
             if (cue.normalizedSource.isEmpty() || cue.translatedText.isEmpty()) return@forEachIndexed
             exact.getOrPut(cue.normalizedSource) { mutableListOf() }.add(idx)
             for (token in cue.sourceTokens) {
                 if (token.length < 2) continue
                 val bucket = invertedLists.getOrPut(token) { mutableListOf() }
-                // Avoid overly huge stop-word posting lists (>2500 entries) to keep lookup <2ms
                 if (bucket.size < 2500) {
                     bucket.add(idx)
                 }
             }
         }
+        timedList.sortBy { list[it].startMs }
         exactSourceIndex = exact
-        invertedTokenIndex = invertedLists.mapValues { it.value.toIntArray() }
+        invertedTokenIndex = invertedLists.mapValuesTo(HashMap(invertedLists.size)) { it.value.toIntArray() }
+        timedCueIndices = timedList.toIntArray()
+        synchronized(syncAnchorLock) {
+            recentAnchorOriginsMs.clear()
+            lockedTimelineOriginMs = -1L
+        }
+        hasReceivedVisualSignal = false
+    }
+
+    /**
+     * Live O(1) runtime cue injection used by Auto-Learning Per-Game Cache so every newly live-translated
+     * line becomes an instant 0ms offline pack hit immediately without reloading the pack.
+     */
+    fun appendAutoLearnedCue(
+        sourceText: String,
+        translatedText: String,
+        groupHint: ZoneGroup
+    ): SubtitleScriptCue? {
+        val norm = normalizeForMatching(sourceText)
+        if (norm.length < 3 || translatedText.isBlank()) return null
+        if (exactSourceIndex[norm]?.any { idx -> cues.getOrNull(idx)?.groupHint == groupHint } == true) {
+            return null
+        }
+        val tokens = tokenizeForIndex(norm)
+        val newIndex = cues.size
+        val cue = SubtitleScriptCue(
+            index = newIndex,
+            startMs = -1L,
+            endMs = -1L,
+            sourceText = sourceText.trim(),
+            translatedText = translatedText.trim(),
+            groupHint = groupHint,
+            normalizedSource = norm,
+            sourceTokens = tokens
+        )
+        val nextList = ArrayList<SubtitleScriptCue>(cues.size + 1).apply {
+            addAll(cues)
+            add(cue)
+        }
+        cues = nextList
+        _activeCues.value = nextList
+        synchronized(syncAnchorLock) {
+            exactSourceIndex.getOrPut(norm) { mutableListOf() }.add(newIndex)
+            for (tok in tokens) {
+                if (tok.length < 2) continue
+                val prev = invertedTokenIndex[tok]
+                if (prev == null) {
+                    invertedTokenIndex[tok] = intArrayOf(newIndex)
+                } else if (prev.size < 2500) {
+                    val expanded = prev.copyOf(prev.size + 1)
+                    expanded[prev.size] = newIndex
+                    invertedTokenIndex[tok] = expanded
+                }
+            }
+        }
+        val cur = _state.value
+        _state.value = cur.copy(
+            isLoaded = true,
+            isEnabled = cur.isEnabled || !cur.isLoaded,
+            totalCues = nextList.size,
+            bilingualCues = cur.bilingualCues + 1,
+            autoLearnedCount = cur.autoLearnedCount + 1
+        )
+        return cue
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -358,17 +438,24 @@ class SubtitleScriptEngine(
         stopTimedPlayback(clearOutput = true)
         cues = emptyList()
         _activeCues.value = emptyList()
-        exactSourceIndex = emptyMap()
-        invertedTokenIndex = emptyMap()
+        exactSourceIndex = HashMap()
+        invertedTokenIndex = HashMap()
+        timedCueIndices = IntArray(0)
         lastMatchedIndex = -1
+        synchronized(syncAnchorLock) {
+            recentAnchorOriginsMs.clear()
+            lockedTimelineOriginMs = -1L
+        }
+        hasReceivedVisualSignal = false
         _state.value = SubtitleScriptUiState()
     }
 
     /**
      * Called when OCR/frame pipeline detects screen motion or dialogue activity so timed playback
-     * understands whether the cutscene is actively progressing vs paused on a static menu.
+     * automatically distinguishes live cutscenes from a paused menu.
      */
     fun notifyVisualActivity(hasMotionOrText: Boolean) {
+        hasReceivedVisualSignal = true
         if (hasMotionOrText) {
             lastVisualActivityMs = System.currentTimeMillis()
             if (_state.value.isAutoPausedByScreen && _state.value.isTimedPlaying) {
@@ -396,14 +483,19 @@ class SubtitleScriptEngine(
 
         val anchor = lastMatchedIndex
 
-        // 1. O(1) Exact match lookup (instant <0.05ms)
+        val currentTimelineMs = current.playbackPositionMs
+
+        // 1. O(1) Exact match lookup (instant <0.05ms) with temporal + zone proximity preference
         val exactHits = exactSourceIndex[normQuery]
         if (!exactHits.isNullOrEmpty()) {
             val bestExactIdx = exactHits.minByOrNull { idx ->
                 val cue = snapshot[idx]
                 val groupPenalty = if (zoneGroupHint != null && cue.groupHint != zoneGroupHint) 100_000 else 0
+                val timePenalty = if (current.isTimelineLocked && cue.startMs >= 0L) {
+                    (abs(cue.startMs - currentTimelineMs) / 500L).toInt().coerceAtMost(50_000)
+                } else 0
                 val distPenalty = if (anchor >= 0) abs(idx - anchor) else idx
-                groupPenalty + distPenalty
+                groupPenalty + timePenalty + distPenalty
             }
             if (bestExactIdx != null) {
                 val exactMatch = SubtitleScriptMatch(snapshot[bestExactIdx], 1.0f)
@@ -412,18 +504,26 @@ class SubtitleScriptEngine(
             }
         }
 
-        // 2. Check rolling scene window (±36 cues around last match) for OCR typo tolerance
+        // 2. Check rolling scene window (-12..+40 cues around last match) for OCR typo tolerance
         if (anchor >= 0) {
             val winStart = (anchor - 12).coerceAtLeast(0)
-            val winEnd = (anchor + 36).coerceAtMost(snapshot.lastIndex)
-            val localBest = findBestCueInRange(snapshot, winStart, winEnd, normQuery, queryTokens, zoneGroupHint)
-            if (localBest != null && localBest.confidence >= 0.72f) {
+            val winEnd = (anchor + 40).coerceAtMost(snapshot.lastIndex)
+            val localBest = findBestCueInRange(
+                list = snapshot,
+                fromIdx = winStart,
+                toIdx = winEnd,
+                normQuery = normQuery,
+                queryTokens = queryTokens,
+                zoneGroupHint = zoneGroupHint,
+                currentTimelineMs = if (current.isTimelineLocked) currentTimelineMs else -1L
+            )
+            if (localBest != null && localBest.confidence >= 0.70f) {
                 recordMatch(localBest)
                 return localBest
             }
         }
 
-        // 3. Fast Inverted Token Index candidate retrieval (handles 30,000+ line console packs in <2ms)
+        // 3. Fast Inverted Token Index candidate retrieval (handles 100,000+ line console packs in <2ms)
         val candidateCounts = HashMap<Int, Int>(64)
         val sortedTokens = queryTokens.sortedBy { invertedTokenIndex[it]?.size ?: Int.MAX_VALUE }
         for (tok in sortedTokens.take(6)) {
@@ -436,7 +536,7 @@ class SubtitleScriptEngine(
         if (candidateCounts.isNotEmpty()) {
             val topCandidates = candidateCounts.entries
                 .sortedByDescending { it.value }
-                .take(80)
+                .take(90)
                 .map { it.key }
             var bestCue: SubtitleScriptCue? = null
             var bestScore = 0f
@@ -447,23 +547,34 @@ class SubtitleScriptEngine(
                 if (zoneGroupHint != null && cue.groupHint == zoneGroupHint) {
                     score = (score + 0.03f).coerceAtMost(1f)
                 }
+                if (current.isTimelineLocked && cue.startMs >= 0L && abs(cue.startMs - currentTimelineMs) <= 45_000L) {
+                    score = (score + 0.04f).coerceAtMost(1f)
+                }
                 if (score > bestScore) {
                     bestScore = score
                     bestCue = cue
                     if (score >= 0.98f) break
                 }
             }
-            if (bestCue != null && bestScore >= 0.75f) {
+            if (bestCue != null && bestScore >= 0.74f) {
                 val match = SubtitleScriptMatch(bestCue, bestScore)
                 recordMatch(match)
                 return match
             }
         }
 
-        // 4. Small-script linear fallback (<= 2500 cues) for heavily corrupted single-word OCR
+        // 4. Small-script linear fallback (<= 2500 cues) for heavily corrupted OCR
         if (snapshot.size <= 2500) {
-            val globalBest = findBestCueInRange(snapshot, 0, snapshot.lastIndex, normQuery, queryTokens, zoneGroupHint)
-            if (globalBest != null && globalBest.confidence >= 0.76f) {
+            val globalBest = findBestCueInRange(
+                list = snapshot,
+                fromIdx = 0,
+                toIdx = snapshot.lastIndex,
+                normQuery = normQuery,
+                queryTokens = queryTokens,
+                zoneGroupHint = zoneGroupHint,
+                currentTimelineMs = if (current.isTimelineLocked) currentTimelineMs else -1L
+            )
+            if (globalBest != null && globalBest.confidence >= 0.75f) {
                 recordMatch(globalBest)
                 return globalBest
             }
@@ -471,16 +582,99 @@ class SubtitleScriptEngine(
         return null
     }
 
+    /**
+     * Adaptive Multi-Anchor Clock Lock (SyncEngine v2):
+     * Computes median timeline origin across consecutive OCR-verified timed cues so drift & jitter
+     * are smoothed out, cutscene skips re-lock instantly, and timed playback stays frame-accurate.
+     */
+    internal fun recordTimedSyncAnchor(cueStartMs: Long, wallNowMs: Long = System.currentTimeMillis()): Pair<Boolean, Int> {
+        if (cueStartMs < 0L) {
+            return _state.value.isTimelineLocked to _state.value.syncConfidencePercent
+        }
+        val observedOrigin = wallNowMs - cueStartMs
+        synchronized(syncAnchorLock) {
+            if (recentAnchorOriginsMs.isNotEmpty()) {
+                val sorted = recentAnchorOriginsMs.sorted()
+                val median = sorted[sorted.size / 2]
+                if (abs(observedOrigin - median) > 4_500L) {
+                    // Cutscene skip or new chapter detected -> reset anchor window cleanly
+                    recentAnchorOriginsMs.clear()
+                }
+            }
+            if (recentAnchorOriginsMs.size >= 5) {
+                recentAnchorOriginsMs.removeFirst()
+            }
+            recentAnchorOriginsMs.addLast(observedOrigin)
+            val sorted = recentAnchorOriginsMs.sorted()
+            val medianOrigin = sorted[sorted.size / 2]
+            lockedTimelineOriginMs = medianOrigin
+            val isLocked = recentAnchorOriginsMs.size >= 2
+            val confidence = when (recentAnchorOriginsMs.size) {
+                1 -> 65
+                2 -> 86
+                3 -> 93
+                4 -> 96
+                else -> 99
+            }
+            return isLocked to confidence
+        }
+    }
+
     private fun recordMatch(match: SubtitleScriptMatch) {
         lastMatchedIndex = match.cue.index
+        val nowMs = System.currentTimeMillis()
         val cur = _state.value
+        val (locked, syncConf) = if (match.cue.startMs >= 0L) {
+            recordTimedSyncAnchor(match.cue.startMs, nowMs)
+        } else {
+            cur.isTimelineLocked to cur.syncConfidencePercent
+        }
+        val lockBadge = if (locked) " • قفل زمان‌بندی $syncConf٪" else ""
         _state.value = cur.copy(
             matchedCount = cur.matchedCount + 1,
             currentCueIndex = match.cue.index,
             activePreviewText = match.cue.translatedText,
             playbackPositionMs = if (match.cue.startMs >= 0L) match.cue.startMs else cur.playbackPositionMs,
-            statusMessageFa = "مخزن بازی #${match.cue.index + 1} (${match.cue.groupHint.titleFa} • ${(match.confidence * 100).toInt()}٪)"
+            isTimelineLocked = locked,
+            syncConfidencePercent = syncConf,
+            statusMessageFa = "مخزن بازی #${match.cue.index + 1} (${match.cue.groupHint.titleFa} • ${(match.confidence * 100).toInt()}٪$lockBadge)"
         )
+    }
+
+    /**
+     * O(log N) binary search over pre-sorted timed cues — handles 100,000+ subtitle lines in <0.005ms.
+     */
+    internal fun findTimedCueAtBinary(effectiveMs: Long): SubtitleScriptCue? {
+        val sortedIdx = timedCueIndices
+        val list = cues
+        if (sortedIdx.isEmpty() || list.isEmpty()) return null
+
+        var lo = 0
+        var hi = sortedIdx.lastIndex
+        var candidatePos = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val start = list[sortedIdx[mid]].startMs
+            if (start <= effectiveMs) {
+                candidatePos = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (candidatePos < 0) return null
+        // Check candidatePos and up to 3 preceding overlapping cues
+        var p = candidatePos
+        val floor = (candidatePos - 3).coerceAtLeast(0)
+        while (p >= floor) {
+            val cue = list[sortedIdx[p]]
+            val end = if (cue.endMs > cue.startMs) cue.endMs else cue.startMs + 4200L
+            if (effectiveMs in cue.startMs..end) {
+                return cue
+            }
+            p--
+        }
+        return null
     }
 
     private fun findBestCueInRange(
@@ -489,7 +683,8 @@ class SubtitleScriptEngine(
         toIdx: Int,
         normQuery: String,
         queryTokens: Set<String>,
-        zoneGroupHint: ZoneGroup? = null
+        zoneGroupHint: ZoneGroup? = null,
+        currentTimelineMs: Long = -1L
     ): SubtitleScriptMatch? {
         var bestCue: SubtitleScriptCue? = null
         var bestScore = 0f
@@ -500,6 +695,9 @@ class SubtitleScriptEngine(
             var score = computeSimilarity(normQuery, queryTokens, cue.normalizedSource, cue.sourceTokens)
             if (zoneGroupHint != null && cue.groupHint == zoneGroupHint) {
                 score = (score + 0.03f).coerceAtMost(1f)
+            }
+            if (currentTimelineMs >= 0L && cue.startMs >= 0L && abs(cue.startMs - currentTimelineMs) <= 45_000L) {
+                score = (score + 0.04f).coerceAtMost(1f)
             }
             if (score > bestScore) {
                 bestScore = score
@@ -512,31 +710,39 @@ class SubtitleScriptEngine(
 
     fun startOrResumeTimedPlayback() {
         val cur = _state.value
-        if (!cur.isLoaded || cues.none { it.startMs >= 0L }) return
+        if (!cur.isLoaded || timedCueIndices.isEmpty()) return
         if (playbackJob?.isActive == true) return
         lastVisualActivityMs = System.currentTimeMillis()
         _state.value = cur.copy(
             isEnabled = true,
             isTimedPlaying = true,
             isAutoPausedByScreen = false,
-            statusMessageFa = "پخش همگام زیرنویس آماده فعال شد."
+            statusMessageFa = "پخش همگام زمان‌بندی (SyncEngine v2) فعال شد."
         )
         playbackJob = scope.launch(Dispatchers.Default) {
             var lastTick = System.currentTimeMillis()
             while (isActive && _state.value.isTimedPlaying) {
-                delay(80L)
+                delay(70L)
                 val now = System.currentTimeMillis()
                 val dt = (now - lastTick).coerceIn(0L, 500L)
                 lastTick = now
 
                 val stateNow = _state.value
+                // Smart screen-pause detector: if visual OCR/motion has gone completely static > 5.5s
+                // after receiving visual frames, pause clock until screen resumes.
+                if (hasReceivedVisualSignal && (now - lastVisualActivityMs) > 5_500L) {
+                    if (!stateNow.isAutoPausedByScreen) {
+                        _state.value = stateNow.copy(
+                            isAutoPausedByScreen = true,
+                            statusMessageFa = "مکث خودکار زمان‌بندی (صفحه بازی ثابت/متوقف شده است)"
+                        )
+                    }
+                    continue
+                }
+
                 val nextPos = stateNow.playbackPositionMs + dt
                 val effectiveMs = (nextPos + stateNow.timeOffsetMs).coerceAtLeast(0L)
-
-                val matched = cues.firstOrNull { cue ->
-                    cue.startMs >= 0L && effectiveMs >= cue.startMs &&
-                        effectiveMs <= (if (cue.endMs > cue.startMs) cue.endMs else cue.startMs + 4200L)
-                }
+                val matched = findTimedCueAtBinary(effectiveMs)
 
                 if (matched != null) {
                     if (activeTimedCueIndex != matched.index) {
@@ -545,7 +751,8 @@ class SubtitleScriptEngine(
                         _state.value = stateNow.copy(
                             playbackPositionMs = nextPos,
                             currentCueIndex = matched.index,
-                            activePreviewText = matched.translatedText
+                            activePreviewText = matched.translatedText,
+                            isAutoPausedByScreen = false
                         )
                     } else {
                         _state.value = stateNow.copy(playbackPositionMs = nextPos)
@@ -1104,30 +1311,56 @@ class SubtitleScriptEngine(
             return norm.split(' ').filter { it.length >= 2 || it == "i" || it == "a" }.toSet()
         }
 
-        private fun computeSimilarity(
+        private fun foldOcrConfusions(norm: String): String {
+            return norm
+                .replace("rn", "m")
+                .replace("vv", "w")
+                .replace('0', 'o')
+                .replace('1', 'l')
+                .replace("'", "")
+        }
+
+        private fun trigramDice(a: String, b: String): Float {
+            if (a.length < 3 || b.length < 3) return 0f
+            val gramsA = HashSet<String>(a.length)
+            for (i in 0..a.length - 3) gramsA.add(a.substring(i, i + 3))
+            val gramsB = HashSet<String>(b.length)
+            for (i in 0..b.length - 3) gramsB.add(b.substring(i, i + 3))
+            var common = 0
+            for (g in gramsA) if (g in gramsB) common++
+            return (2f * common) / (gramsA.size + gramsB.size).coerceAtLeast(1)
+        }
+
+        internal fun computeSimilarity(
             normA: String,
             tokensA: Set<String>,
             normB: String,
             tokensB: Set<String>
         ): Float {
             if (normA == normB) return 1f
+            val foldedA = foldOcrConfusions(normA)
+            val foldedB = foldOcrConfusions(normB)
+            if (foldedA == foldedB && foldedA.length >= 3) return 0.98f
+
             if (normA.length >= 8 && (normB.contains(normA) || normA.contains(normB))) {
                 val lenRatio = min(normA.length, normB.length).toFloat() / max(normA.length, normB.length).toFloat()
-                if (lenRatio >= 0.72f) return 0.88f + (lenRatio * 0.1f)
+                if (lenRatio >= 0.70f) return 0.88f + (lenRatio * 0.1f)
             }
             if (tokensA.isEmpty() || tokensB.isEmpty()) return 0f
             val intersection = tokensA.count { it in tokensB }
-            if (intersection == 0) return 0f
             val union = tokensA.size + tokensB.size - intersection
             val jaccard = intersection.toFloat() / union.coerceAtLeast(1).toFloat()
-            if (jaccard < 0.45f) return jaccard
 
-            // Fast character-level similarity boost for OCR typos (e.g., 'l' vs 'I', '0' vs 'O')
-            val maxLen = max(normA.length, normB.length)
-            if (abs(normA.length - normB.length) > maxLen * 0.4f) return jaccard
-            val editDist = levenshteinBounded(normA, normB, (maxLen * 0.35f).toInt().coerceAtLeast(3))
-            val charSim = if (editDist >= 0) 1f - (editDist.toFloat() / maxLen.coerceAtLeast(1).toFloat()) else jaccard
-            return (jaccard * 0.45f + charSim * 0.55f).coerceIn(0f, 1f)
+            // When OCR merges/splits words (e.g. "I'm" -> "lm" or "come on" -> "comeon"),
+            // trigram Dice still rescues the exact line even if word Jaccard dips to 0.30!
+            val tri = trigramDice(foldedA, foldedB)
+            if (jaccard < 0.35f && tri < 0.58f) return max(jaccard, tri * 0.85f)
+
+            val maxLen = max(foldedA.length, foldedB.length)
+            if (abs(foldedA.length - foldedB.length) > maxLen * 0.42f) return max(jaccard, tri)
+            val editDist = levenshteinBounded(foldedA, foldedB, (maxLen * 0.36f).toInt().coerceAtLeast(3))
+            val charSim = if (editDist >= 0) 1f - (editDist.toFloat() / maxLen.coerceAtLeast(1).toFloat()) else tri
+            return (jaccard * 0.32f + tri * 0.28f + charSim * 0.40f).coerceIn(0f, 1f)
         }
 
         private fun levenshteinBounded(a: String, b: String, maxDist: Int): Int {

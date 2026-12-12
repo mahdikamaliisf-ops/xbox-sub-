@@ -97,6 +97,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.engine.SpeakerColorFormatter
 import com.example.model.ZoneGroup
 import com.example.ui.MainViewModel
 import com.example.ui.theme.AlertRed
@@ -135,6 +136,9 @@ fun XboxStreamPlayerScreen(
     val installedPacks by viewModel.installedGamePacks.collectAsStateWithLifecycle()
     val activePackCues by viewModel.activePackCues.collectAsStateWithLifecycle()
     val isImportingPack by viewModel.isImportingSubtitlePack.collectAsStateWithLifecycle()
+    val remoteCatalogItems by viewModel.remoteCatalogItems.collectAsStateWithLifecycle()
+    val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
+    val storeStatusMessageFa by viewModel.storeStatusMessageFa.collectAsStateWithLifecycle()
     val activeProfile = remember(gameProfiles, settings.activeGameProfileId) {
         gameProfiles.firstOrNull { it.id == settings.activeGameProfileId }
     }
@@ -369,7 +373,7 @@ fun XboxStreamPlayerScreen(
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = activeLines,
+                        text = remember(activeLines) { SpeakerColorFormatter.formatAnnotatedString(activeLines) },
                         fontFamily = settings.phoneBoxFont.toComposeFontFamily(),
                         fontSize = settings.phoneBoxFontSizeSp.sp,
                         lineHeight = (settings.phoneBoxFontSizeSp * 1.45f).sp,
@@ -615,6 +619,16 @@ fun XboxStreamPlayerScreen(
                     onDeletePack = { viewModel.deleteGameSubtitlePack(it) },
                     onSelectPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
                     onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
+                    autoLearnEnabled = settings.autoLearnEnabled,
+                    onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
+                    remoteCatalogUrl = settings.remotePackCatalogUrl,
+                    remoteCatalogItems = remoteCatalogItems,
+                    isStoreBusy = isStoreBusy,
+                    storeStatusMessageFa = storeStatusMessageFa,
+                    onInstallBuiltInGame = { packId -> viewModel.installBuiltInGamePack(packId) },
+                    onInstallAllBuiltInGames = { viewModel.installAllBuiltInGamePacks() },
+                    onFetchRemoteCatalog = { url -> viewModel.fetchRemotePackCatalog(url) },
+                    onDownloadRemotePack = { url, name -> viewModel.downloadAndInstallRemotePack(url, name) },
                     onDismiss = { showPackFileEditor = false }
                 )
             }
