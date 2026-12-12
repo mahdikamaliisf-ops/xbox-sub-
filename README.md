@@ -5,14 +5,16 @@
 **مترجم زنده، هوشمند و چندمنظوره بازی‌های کنسولی و ابری (Xbox / PS5 / PC)**  
 با موتور OCR نسل ۳ (زیرنویس‌های سفید بدون حاشیه و صحنه‌های شلوغ)، همگام‌سازی تطبیقی زیرنویس‌های فارسی‌ساز، گوینده عصبی آفلاین فارسی و اپلیکیشن اختصاصی **Android TV Overlay**
 
-![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
+![Latest Release](https://img.shields.io/badge/Release-v3.0.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
-![Android TV](https://img.shields.io/badge/Android%20TV-HDMI%20Overlay-00D26A?style=for-the-badge&logo=android&logoColor=white)
-![License](https://img.shields.io/badge/Developer-Mahdi%20Kamali-00E5FF?style=for-the-badge)
+![Android TV](https://img.shields.io/badge/Android%20TV-HDMI%20Overlay%20v2.4.0-00D26A?style=for-the-badge&logo=android&logoColor=white)
+![Developer](https://img.shields.io/badge/Developer-Mahdi%20Kamali-00E5FF?style=for-the-badge)
 
 [معرفی امکانات](#-امکانات-کلیدی) •
+[نسخه‌ها و انتشارها](#-نسخهها-و-انتشارها-github-releases) •
 [معماری پروژه](#%EF%B8%8F-معماری-دوماژوله-موبایل--تلویزیون) •
-[کتابخانه ۸ بازی و فروشگاه](#-کتابخانه-۸-بازی-و-فروشگاه-زیرنویس) •
+[کتابخانه ۸ بازی](#-کتابخانه-۸-بازی-و-فروشگاه-زیرنویس) •
 [ساخت و اجرا](#-نحوه-ساخت-و-نصب-build) •
 [تست‌ها](#-تستهای-خودکار)
 
@@ -102,10 +104,42 @@ XboxSub/
 │       ├── TvHttpServer.kt               # سرور HTTP محلی کم‌تاخیر (دریافت زیرنویس و پروفایل از گوشی)
 │       └── TvReceiverManager.kt          # مدیریت وضعیت پخش، Watchdog و ذخیره‌سازی ترجیحات TV
 │
+├── .github/
+│   ├── release.yml                       # دسته‌بندی خودکار یادداشت‌های انتشار در GitHub Releases
+│   └── workflows/
+│       ├── release.yml                   # ساخت خودکار APK موبایل/تلویزیون و انتشار روی هر تگ (v*.*.*)
+│       └── sync-all-releases.yml         # انتشار یک‌کلیکی همه نسخه‌ها (v1.0.0 تا v3.0.0) در GitHub Releases
+├── docs/releases/                        # یادداشت کامل، تغییرات و مشخصات فنی تک‌تک نسخه‌ها (v1.0.0 → v3.0.0)
 ├── gradle/                               # Version Catalog (libs.versions.toml) و Gradle Wrapper
+├── CHANGELOG.md                          # تاریخچه کامل و یکپارچه تمامی نسخه‌ها
 ├── metadata.json                         # شناسنامه پروژه
 └── README.md                             # مستندات کامل پروژه
 ```
+
+---
+
+## 📦 نسخه‌ها و انتشارها (GitHub Releases)
+
+تمامی نسخه‌های **XboxSub** همراه با تغییرات، رفع باگ‌ها و مشخصات فنی کامل در [`CHANGELOG.md`](./CHANGELOG.md) و پوشه [`docs/releases/`](./docs/releases/) آماده شده‌اند:
+
+| نسخه (Tag) | نسخه موبایل (`:app`) | نسخه تلویزیون (`:tv-app`) | حداقل اندروید | خلاصه تغییرات و مشخصات کلیدی | جزئیات کامل |
+| :--- | :---: | :---: | :---: | :--- | :---: |
+| **`v3.0.0`** *(جدیدترین)* | `3.0.0` (کد `7`) | `2.4.0` (کد `6`) | API 24 (7.0+) | بازسازی کامل: کتابخانه ۸ بازی ایزوله، فروشگاه آنلاین، Auto-Learn، رنگ‌بندی گوینده‌ها، OCR v3 و SyncEngine v2 | [یادداشت v3.0.0](./docs/releases/v3.0.0.md) |
+| **`v2.4.0`** | `2.4.0` (کد `6`) | `2.4.0` (کد `6`) | API 24 (7.0+) | اصلاح کامل ریموت و ابعاد تلویزیون، کش رندر TV، سبک‌سازی گوشی و بهینه‌سازی متن سفید و ترجمه گیمینگ | [یادداشت v2.4.0](./docs/releases/v2.4.0.md) |
+| **`v2.3.0`** | `2.3.0` (کد `5`) | `2.3.0` (کد `5`) | API 24 (7.0+) | ورود مستقیم `ZIP`/`RAR`/`OXT`، پوشه و پروفایل مستقل هر بازی، بسته داخلی GTA V و ویرایشگر درون‌پلیری | [یادداشت v2.3.0](./docs/releases/v2.3.0.md) |
+| **`v2.2.0`** | `2.2.0` (کد `4`) | `2.2.0` (کد `4`) | API 24 (7.0+) | باندل خودکار `XboxSub-TV.apk` درون اپ موبایل، Heartbeat مقاوم سه‌مرحله‌ای و تشخیص نسخه TV | [یادداشت v2.2.0](./docs/releases/v2.2.0.md) |
+| **`v2.1.0`** | `2.1.0` (کد `3`) | `2.1.0` (کد `3`) | API 24 (7.0+) | گوینده عصبی آفلاین فارسی (Sherpa-ONNX Piper VITS) و تفکیک ۴ گروه کادر مستقل | [یادداشت v2.1.0](./docs/releases/v2.1.0.md) |
+| **`v2.0.0`** | `2.0.0` (کد `2`) | `2.0.0` (کد `2`) | API 24 (7.0+) | ماژول Android TV HDMI Overlay، نصب بی‌سیم ADB، سرور HTTP محلی و پلیر داخلی Xbox | [یادداشت v2.0.0](./docs/releases/v2.0.0.md) |
+| **`v1.0.0`** | `1.0.0` (کد `1`) | — | API 24 (7.0+) | نسخه پایه: OCR زنده صفحه/دوربین، پنجره شناور فارسی، واژه‌نامه Room و ترجمه ترکیبی | [یادداشت v1.0.0](./docs/releases/v1.0.0.md) |
+
+### 🚀 نحوه ساخت و انتشار خودکار در تب Releases گیت‌هاب
+پس از Push کردن پروژه به گیت‌هاب، دو روش کاملاً خودکار دارید:
+1. **انتشار یک‌جای همه نسخه‌ها (`v1.0.0` تا `v3.0.0`) با یک کلیک:** در گیت‌هاب وارد تب **Actions** شوید، ورک‌فلوی **`Sync All Historical Releases (v1.0.0 → v3.0.0)`** را انتخاب و **Run workflow** را بزنید. تمامی ۷ نسخه با متن کامل فارسی و فایل‌های APK آخرین نسخه به‌صورت خودکار در بخش **Releases** ساخته می‌شوند.
+2. **انتشار نسخه‌های آینده با تگ Git:** کافیست تگ جدید بسازید و پوش کنید تا ورک‌فلوی `Build & Publish GitHub Release` تست‌ها را اجرا کند، هر دو APK موبایل و تلویزیون را بسازد و همراه با `SHA256SUMS.txt` منتشر نماید:
+   ```bash
+   git tag -a v3.0.0 -m "Release v3.0.0"
+   git push origin v3.0.0
+   ```
 
 ---
 

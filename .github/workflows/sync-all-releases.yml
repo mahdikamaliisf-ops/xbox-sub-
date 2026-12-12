@@ -1,0 +1,108 @@
+name: Sync All Historical Releases (v1.0.0 → v3.0.0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_latest_apks:
+        description: 'Build and attach Phone & TV APKs to latest v3.0.0 release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  sync-releases:
+    name: Publish All XboxSub Versions to GitHub Releases
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        if: ${{ github.event.inputs.build_latest_apks == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        if: ${{ github.event.inputs.build_latest_apks == 'true' }}
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build latest v3.0.0 Phone & TV APKs
+        if: ${{ github.event.inputs.build_latest_apks == 'true' }}
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          chmod +x gradlew
+          ./gradlew :tv-app:testDebugUnitTest :app:testDebugUnitTest --no-daemon
+
+          mkdir -p release-assets
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            ./gradlew :tv-app:assembleRelease :app:assembleRelease --no-daemon
+            cp "app/build/outputs/apk/release/app-release.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
+            cp "tv-app/build/outputs/apk/release/tv-app-release.apk" "release-assets/XboxSub-TV-v2.4.0.apk"
+          else
+            ./gradlew :tv-app:assembleDebug :app:assembleDebug --no-daemon
+            cp "app/build/outputs/apk/debug/app-debug.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
+            cp "tv-app/build/outputs/apk/debug/tv-app-debug.apk" "release-assets/XboxSub-TV-v2.4.0.apk"
+          fi
+          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Publish all version releases (v1.0.0 to v3.0.0)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          declare -A TITLES=(
+            ["v1.0.0"]="XboxSub v1.0.0 — نسخه پایه مترجم زنده بازی‌ها"
+            ["v2.0.0"]="XboxSub v2.0.0 — اپلیکیشن Android TV HDMI Overlay و پلیر داخلی Xbox"
+            ["v2.1.0"]="XboxSub v2.1.0 — گوینده عصبی آفلاین فارسی و معماری ۴ کادر مستقل"
+            ["v2.2.0"]="XboxSub v2.2.0 — ویرایشگر زنده تلویزیون، Heartbeat مقاوم و APK داخلی TV"
+            ["v2.3.0"]="XboxSub v2.3.0 — آرشیوهای ZIP/RAR/OXT، پوشه ایزوله بازی‌ها و ویرایشگر درون‌پلیری"
+            ["v2.4.0"]="XboxSub v2.4.0 — اصلاح ریموت و ابعاد تلویزیون، سبک‌سازی گوشی و ترجمه سریع متن سفید"
+            ["v3.0.0"]="XboxSub v3.0.0 — بازسازی کامل: کتابخانه ۸ بازی، فروشگاه آنلاین، OCR نسل ۳ و SyncEngine v2"
+          )
+
+          VERSIONS=("v1.0.0" "v2.0.0" "v2.1.0" "v2.2.0" "v2.3.0" "v2.4.0" "v3.0.0")
+
+          for TAG in "${VERSIONS[@]}"; do
+            NOTES_FILE="docs/releases/${TAG}.md"
+            TITLE="${TITLES[$TAG]}"
+
+            if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+              git tag -a "$TAG" -m "$TITLE"
+              git push origin "$TAG"
+            fi
+
+            LATEST_FLAG="--latest=false"
+            if [ "$TAG" = "v3.0.0" ]; then
+              LATEST_FLAG="--latest=true"
+            fi
+
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" $LATEST_FLAG
+            else
+              gh release create "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" $LATEST_FLAG
+            fi
+
+            if [ "$TAG" = "v3.0.0" ] && [ -d release-assets ]; then
+              gh release upload "$TAG" release-assets/* --clobber
+            fi
+          done

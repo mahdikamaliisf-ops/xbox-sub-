@@ -1,0 +1,34 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: "✨ امکانات جدید (New Features)"
+      labels:
+        - feature
+        - enhancement
+    - title: "📺 اپلیکیشن تلویزیون (Android TV)"
+      labels:
+        - android-tv
+        - tv
+    - title: "🎯 موتور OCR و همگام‌سازی (OCR & Sync)"
+      labels:
+        - ocr
+        - sync
+    - title: "🐛 رفع باگ‌ها (Bug Fixes)"
+      labels:
+        - bug
+        - fix
+    - title: "⚡ بهینه‌سازی و معماری (Performance & Refactor)"
+      labels:
+        - performance
+        - refactor
+    - title: "📚 مستندات و تست‌ها (Docs & Tests)"
+      labels:
+        - documentation
+        - tests
+    - title: "🔧 سایر تغییرات (Other Changes)"
+      labels:
+        - "*"
