@@ -5,8 +5,8 @@
 **مترجم زنده، هوشمند و چندمنظوره بازی‌های کنسولی و ابری (Xbox / PS5 / PC)**  
 با موتور OCR نسل ۳ (زیرنویس‌های سفید بدون حاشیه و صحنه‌های شلوغ)، همگام‌سازی تطبیقی زیرنویس‌های فارسی‌ساز، گوینده عصبی آفلاین فارسی و اپلیکیشن اختصاصی **Android TV Overlay**
 
-[![Download Latest APK](https://img.shields.io/badge/⬇️_دانلود_آخرین_نسخه_APK-v3.0.0-00C853?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
-[![All Releases](https://img.shields.io/badge/📦_همه_نسخه‌ها_و_تغییرات-v1.0.0_→_v3.0.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)](../../releases)
+[![Download Latest APK](https://img.shields.io/badge/⬇️_دانلود_آخرین_نسخه_APK-v3.1.0-00C853?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
+[![All Releases](https://img.shields.io/badge/📦_همه_نسخه‌ها_و_تغییرات-v1.0.0_→_v3.1.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)](../../releases)
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
@@ -126,7 +126,8 @@ XboxSub/
 
 | نسخه (Tag) | نسخه موبایل (`:app`) | نسخه تلویزیون (`:tv-app`) | حداقل اندروید | خلاصه تغییرات و مشخصات کلیدی | جزئیات کامل |
 | :--- | :---: | :---: | :---: | :--- | :---: |
-| **`v3.0.0`** *(جدیدترین)* | `3.0.0` (کد `7`) | `2.4.0` (کد `6`) | API 24 (7.0+) | بازسازی کامل: کتابخانه ۸ بازی ایزوله، فروشگاه آنلاین، Auto-Learn، رنگ‌بندی گوینده‌ها، OCR v3 و SyncEngine v2 | [یادداشت v3.0.0](./docs/releases/v3.0.0.md) |
+| **`v3.1.0`** *(جدیدترین)* | `3.1.0` (کد `8`) | `2.4.0` (کد `6`) | API 24 (7.0+) | ویرایشگر زنده کادر OCR در پلیر Xbox، بازسازی کامل موتور صوتی داستانی زن/مرد، تشخیص خودکار بازی و هاب زیرنویس گیت‌هاب | [یادداشت v3.1.0](./docs/releases/v3.1.0.md) |
+| **`v3.0.0`** | `3.0.0` (کد `7`) | `2.4.0` (کد `6`) | API 24 (7.0+) | بازسازی کامل: کتابخانه ۸ بازی ایزوله، فروشگاه آنلاین، Auto-Learn، رنگ‌بندی گوینده‌ها، OCR v3 و SyncEngine v2 | [یادداشت v3.0.0](./docs/releases/v3.0.0.md) |
 | **`v2.4.0`** | `2.4.0` (کد `6`) | `2.4.0` (کد `6`) | API 24 (7.0+) | اصلاح کامل ریموت و ابعاد تلویزیون، کش رندر TV، سبک‌سازی گوشی و بهینه‌سازی متن سفید و ترجمه گیمینگ | [یادداشت v2.4.0](./docs/releases/v2.4.0.md) |
 | **`v2.3.0`** | `2.3.0` (کد `5`) | `2.3.0` (کد `5`) | API 24 (7.0+) | ورود مستقیم `ZIP`/`RAR`/`OXT`، پوشه و پروفایل مستقل هر بازی، بسته داخلی GTA V و ویرایشگر درون‌پلیری | [یادداشت v2.3.0](./docs/releases/v2.3.0.md) |
 | **`v2.2.0`** | `2.2.0` (کد `4`) | `2.2.0` (کد `4`) | API 24 (7.0+) | باندل خودکار `XboxSub-TV.apk` درون اپ موبایل، Heartbeat مقاوم سه‌مرحله‌ای و تشخیص نسخه TV | [یادداشت v2.2.0](./docs/releases/v2.2.0.md) |
@@ -135,9 +136,9 @@ XboxSub/
 | **`v1.0.0`** | `1.0.0` (کد `1`) | — | API 24 (7.0+) | نسخه پایه: OCR زنده صفحه/دوربین، پنجره شناور فارسی، واژه‌نامه Room و ترجمه ترکیبی | [یادداشت v1.0.0](./docs/releases/v1.0.0.md) |
 
 ### 🚀 نحوه انتشار خودکار در بخش Releases گیت‌هاب و دانلود مستقیم APKها
-- **انتشار کاملاً خودکار پس از Push:** به‌محض ارسال (Push) پروژه به شاخه `main` یا `master` گیت‌هاب، ورک‌فلوی **`Auto-Publish GitHub Releases & APKs (v1.0.0 → v3.0.0)`** به‌صورت خودکار اجرا می‌شود:
-  1. ابتدا در کمتر از ۱۰ ثانیه تمام ۷ نسخه (`v1.0.0` تا `v3.0.0`) با توضیحات و مشخصات کامل فارسی در بخش **Releases** گیت‌هاب ساخته می‌شوند.
-  2. سپس فایل‌های **`XboxSub-Phone-v3.0.0.apk`**، **`XboxSub-TV-v2.4.0.apk`** و **`SHA256SUMS.txt`** بیلد شده و به‌عنوان فایل قابل دانلود مستقیم به ریلیز `v3.0.0` ضمیمه می‌شوند.
+- **انتشار کاملاً خودکار پس از Push:** به‌محض ارسال (Push) پروژه به شاخه `main` یا `master` گیت‌هاب، ورک‌فلوی **`Auto-Publish GitHub Releases & APKs (v1.0.0 → v3.1.0)`** به‌صورت خودکار اجرا می‌شود:
+  1. ابتدا تمام ۸ نسخه (`v1.0.0` تا `v3.1.0`) با توضیحات و مشخصات کامل فارسی در بخش **Releases** گیت‌هاب ساخته یا به‌روزرسانی می‌شوند و **`v3.1.0`** به‌عنوان آخرین نسخه (Latest) علامت می‌خورد.
+  2. سپس فایل‌های **`XboxSub-Phone-v3.1.0.apk`**، **`XboxSub-TV-v2.4.0.apk`**، **`SHA256SUMS.txt`** و بسته‌های زیرنویس ۸ بازی (`packs/dist/*.zip` + `catalog.json`) بیلد شده و به‌عنوان فایل قابل دانلود مستقیم به ریلیز `v3.1.0` ضمیمه می‌شوند.
 - **نکته مهم در تنظیمات مخزن گیت‌هاب (فقط یک بار):** اگر قبلاً بخش Actions روی حالت محدود بوده، در گیت‌هاب به مسیر `Settings → Actions → General → Workflow permissions` بروید و گزینه **Read and write permissions** را فعال و Save کنید.
 - **انتشار نسخه‌های آینده با تگ Git:**
   ```bash

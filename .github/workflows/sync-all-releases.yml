@@ -1,4 +1,4 @@
-name: Auto-Publish GitHub Releases & APKs (v1.0.0 → v3.0.0)
+name: Auto-Publish GitHub Releases & APKs (v1.0.0 → v3.1.0)
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       build_latest_apks:
-        description: 'Build and attach downloadable Phone & TV APKs to latest v3.0.0 release'
+        description: 'Build and attach downloadable Phone & TV APKs to latest v3.1.0 release'
         required: false
         default: true
         type: boolean
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   publish-release-pages:
-    name: Create / Update All 7 GitHub Releases (v1.0.0 → v3.0.0)
+    name: Create / Update All 8 GitHub Releases (v1.0.0 → v3.1.0)
     runs-on: ubuntu-latest
 
     steps:
@@ -46,15 +46,16 @@ jobs:
             ["v2.3.0"]="XboxSub v2.3.0 — آرشیوهای ZIP/RAR/OXT، پوشه ایزوله بازی‌ها و ویرایشگر درون‌پلیری"
             ["v2.4.0"]="XboxSub v2.4.0 — اصلاح ریموت و ابعاد تلویزیون، سبک‌سازی گوشی و ترجمه سریع متن سفید"
             ["v3.0.0"]="XboxSub v3.0.0 — بازسازی کامل: کتابخانه ۸ بازی، فروشگاه آنلاین، OCR نسل ۳ و SyncEngine v2"
+            ["v3.1.0"]="XboxSub v3.1.0 — ویرایشگر زنده کادر OCR در پلیر Xbox، بازسازی موتور صوتی داستانی و هاب زیرنویس گیت‌هاب"
           )
 
-          VERSIONS=("v1.0.0" "v2.0.0" "v2.1.0" "v2.2.0" "v2.3.0" "v2.4.0" "v3.0.0")
+          VERSIONS=("v1.0.0" "v2.0.0" "v2.1.0" "v2.2.0" "v2.3.0" "v2.4.0" "v3.0.0" "v3.1.0")
 
           for TAG in "${VERSIONS[@]}"; do
             NOTES_FILE="docs/releases/${TAG}.md"
             TITLE="${TITLES[$TAG]}"
             LATEST_FLAG="--latest=false"
-            if [ "$TAG" = "v3.0.0" ]; then
+            if [ "$TAG" = "v3.1.0" ]; then
               LATEST_FLAG="--latest=true"
             fi
 
@@ -75,7 +76,7 @@ jobs:
           done
 
   build-and-attach-apks:
-    name: Build & Upload Downloadable Phone + TV APKs to v3.0.0
+    name: Build & Upload Downloadable Phone + TV APKs to v3.1.0
     needs: publish-release-pages
     if: ${{ github.event_name == 'push' || inputs.build_latest_apks == true }}
     runs-on: ubuntu-latest
@@ -172,13 +173,13 @@ jobs:
           fi
           ls -lh release-assets/XboxSub-TV-v2.4.0.apk
 
-      - name: Upload Android TV APK to v3.0.0 & v2.4.0 Releases
+      - name: Upload Android TV APK to v3.1.0 & v2.4.0 Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -e
-          for TAG in "v3.0.0" "v2.4.0"; do
+          for TAG in "v3.1.0" "v2.4.0"; do
             for attempt in 1 2 3; do
               if gh release upload "$TAG" "release-assets/XboxSub-TV-v2.4.0.apk" --clobber; then
                 break
@@ -202,33 +203,35 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
             gradle :app:assembleRelease "${GRADLE_ARGS[@]}"
-            cp "app/build/outputs/apk/release/app-release.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
+            cp "app/build/outputs/apk/release/app-release.apk" "release-assets/XboxSub-Phone-v3.1.0.apk"
           else
             gradle :app:assembleDebug "${GRADLE_ARGS[@]}"
-            cp "app/build/outputs/apk/debug/app-debug.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
+            cp "app/build/outputs/apk/debug/app-debug.apk" "release-assets/XboxSub-Phone-v3.1.0.apk"
           fi
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release-assets
 
-      - name: Upload Android Phone APK & SHA256SUMS to v3.0.0 Release
+      - name: Upload Android Phone APK, SHA256SUMS & 8-Game Packs to v3.1.0 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -e
           for attempt in 1 2 3; do
-            if gh release upload "v3.0.0" \
-              "release-assets/XboxSub-Phone-v3.0.0.apk" \
+            if gh release upload "v3.1.0" \
+              "release-assets/XboxSub-Phone-v3.1.0.apk" \
               "release-assets/SHA256SUMS.txt" \
+              packs/dist/*.zip \
+              packs/catalog.json \
               --clobber; then
               break
             fi
-            echo "Retry $attempt uploading Phone APK..."
+            echo "Retry $attempt uploading Phone APK & subtitle packs..."
             sleep 5
           done
 
           {
-            echo "## ✅ XboxSub v3.0.0 APKs Published"
+            echo "## ✅ XboxSub v3.1.0 APKs & Subtitle Packs Published"
             echo ""
             echo "| File | Size |"
             echo "| :--- | :--- |"
@@ -240,6 +243,6 @@ jobs:
       - name: Upload APKs as Workflow Artifacts (backup download)
         uses: actions/upload-artifact@v4
         with:
-          name: XboxSub-v3.0.0-APKs
+          name: XboxSub-v3.1.0-APKs
           path: release-assets/*
           retention-days: 90
