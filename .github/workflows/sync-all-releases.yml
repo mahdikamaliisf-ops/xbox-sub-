@@ -90,61 +90,64 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK, licenses & API 36.1
+      - name: Set up Android SDK (setup-android v4)
+        id: setup-android
+        uses: android-actions/setup-android@v4
+
+      - name: Accept SDK licenses & install Android 36.1 + Build Tools 36.0.0
         shell: bash
         run: |
           set +o pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="${{ steps.setup-android.outputs.android-home }}"
+          if [ -z "$SDK_ROOT" ]; then
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$SDK_ROOT/licenses"
 
-          # Pre-accept standard Android SDK & preview licenses so Gradle & sdkmanager never block
           printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' > "$SDK_ROOT/licenses/android-sdk-license"
           printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' > "$SDK_ROOT/licenses/android-sdk-preview-license"
 
-          SDKMANAGER=""
-          for candidate in \
-            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
-            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
-            "$(command -v sdkmanager 2>/dev/null || true)"; do
-            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-              SDKMANAGER="$candidate"
-              break
-            fi
-          done
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1"
+          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
-          echo "Detected sdkmanager: ${SDKMANAGER:-none}"
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "cmdline-tools;latest" || true
-            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-            fi
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36" || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36.1" || true
-          fi
-
-          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools" || true
-
-      - name: Setup Gradle
+      - name: Setup Gradle 9.3.1 (independent of gradle-wrapper.jar)
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-      - name: Prepare keystore and .env config
+      - name: Ensure debug.keystore and .env exist
         shell: bash
         run: |
           set -e
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
-            keytool -list -keystore debug.keystore -storepass android >/dev/null
-            echo "Decoded debug.keystore successfully."
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fallback debug.keystore via keytool"
+            fi
           fi
-          if [ ! -f .env ] && [ -f .env.example ]; then
-            cp .env.example .env
+          keytool -list -keystore debug.keystore -storepass android >/dev/null
+
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
           fi
-          chmod +x gradlew
           mkdir -p release-assets
 
       - name: Build Android TV APK (:tv-app)
@@ -153,33 +156,36 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g"
         run: |
           set -e
-          GRADLE_OPTS_SAFE=(-Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" --max-workers=2 --no-configuration-cache --no-daemon --stacktrace)
+          GRADLE_ARGS=(-Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" --max-workers=2 --no-configuration-cache --no-daemon --stacktrace)
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > my-upload-key.jks
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
-            ./gradlew :tv-app:assembleRelease "${GRADLE_OPTS_SAFE[@]}"
+            gradle :tv-app:assembleRelease "${GRADLE_ARGS[@]}"
             cp "tv-app/build/outputs/apk/release/tv-app-release.apk" "release-assets/XboxSub-TV-v2.4.0.apk"
           else
-            ./gradlew :tv-app:assembleDebug "${GRADLE_OPTS_SAFE[@]}"
+            gradle :tv-app:assembleDebug "${GRADLE_ARGS[@]}"
             cp "tv-app/build/outputs/apk/debug/tv-app-debug.apk" "release-assets/XboxSub-TV-v2.4.0.apk"
           fi
           ls -lh release-assets/XboxSub-TV-v2.4.0.apk
 
-      - name: Upload Android TV APK immediately to v3.0.0 Release
+      - name: Upload Android TV APK to v3.0.0 & v2.4.0 Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -e
-          for attempt in 1 2 3; do
-            if gh release upload "v3.0.0" "release-assets/XboxSub-TV-v2.4.0.apk" --clobber; then
-              break
-            fi
-            echo "Retry $attempt uploading TV APK..."
-            sleep 5
+          for TAG in "v3.0.0" "v2.4.0"; do
+            for attempt in 1 2 3; do
+              if gh release upload "$TAG" "release-assets/XboxSub-TV-v2.4.0.apk" --clobber; then
+                break
+              fi
+              echo "Retry $attempt uploading TV APK to $TAG..."
+              sleep 5
+            done
           done
 
       - name: Build Android Phone APK (:app)
@@ -188,16 +194,17 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g"
         run: |
           set -e
-          GRADLE_OPTS_SAFE=(-Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" --max-workers=2 --no-configuration-cache --no-daemon --stacktrace)
+          GRADLE_ARGS=(-Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" --max-workers=2 --no-configuration-cache --no-daemon --stacktrace)
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
-            ./gradlew :app:assembleRelease "${GRADLE_OPTS_SAFE[@]}"
+            gradle :app:assembleRelease "${GRADLE_ARGS[@]}"
             cp "app/build/outputs/apk/release/app-release.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
           else
-            ./gradlew :app:assembleDebug "${GRADLE_OPTS_SAFE[@]}"
+            gradle :app:assembleDebug "${GRADLE_ARGS[@]}"
             cp "app/build/outputs/apk/debug/app-debug.apk" "release-assets/XboxSub-Phone-v3.0.0.apk"
           fi
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
