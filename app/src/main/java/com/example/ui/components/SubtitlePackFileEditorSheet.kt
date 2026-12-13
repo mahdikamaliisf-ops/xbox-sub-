@@ -920,14 +920,14 @@ fun SubtitlePackFileEditorDialog(
 
                                     HorizontalDivider(color = palette.border)
 
-                                    // Online Pack Store / Remote JSON Catalog & Direct ZIP/RAR URL Downloader
+                                    // Online Pack Store / Remote GitHub Pack Hub & Direct ZIP/RAR URL Downloader
                                     Text(
-                                        text = "فروشگاه آنلاین و دانلود مستقیم بسته‌های کامل فارسی‌ساز (ZIP / RAR / OXT / JSON):",
+                                        text = "فروشگاه آنلاین و مخزن گیت‌هاب بسته‌های فارسی‌ساز (ZIP / RAR / OXT / JSON):",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = palette.secondary
                                     )
                                     Text(
-                                        text = "برای افزودن فایل‌های کامل چندده‌هزار خطی، لینک مستقیم فایل ZIP/RAR زیرنویس یا لینک JSON مخزن خود را وارد کنید تا خودکار دانلود و در پوشه اختصاصی همان بازی نصب شود.",
+                                        text = "نام مخزن گیت‌هاب خود (مثلاً username/XboxSub) یا لینک مستقیم فایل ZIP/RAR/OXT فارسی‌ساز را وارد کنید تا بسته‌های کامل دانلود و در پوشه اختصاصی همان بازی نصب شوند.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.textSecondary
                                     )
@@ -974,7 +974,8 @@ fun SubtitlePackFileEditorDialog(
                                         OutlinedTextField(
                                             value = catalogUrlDraft,
                                             onValueChange = { catalogUrlDraft = it },
-                                            label = { Text("لینک کاتالوگ JSON آنلاین (مثلاً GitHub Raw catalog.json)") },
+                                            label = { Text("نام مخزن گیت‌هاب (owner/repo) یا لینک catalog.json") },
+                                            placeholder = { Text("example: username/XboxSub") },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -991,7 +992,7 @@ fun SubtitlePackFileEditorDialog(
                                     ) {
                                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("بارگذاری لیست بازی‌ها از مخزن آنلاین")
+                                        Text("اتصال به مخزن گیت‌هاب / بارگذاری لیست بازی‌ها")
                                     }
 
                                     remoteCatalogItems.forEach { item ->

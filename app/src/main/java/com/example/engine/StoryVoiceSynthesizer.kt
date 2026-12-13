@@ -76,16 +76,18 @@ interface StoryVoiceSynthesizer {
         text: String,
         gender: VoiceGender,
         speed: Float,
-        localeTag: String
+        localeTag: String,
+        actingDirection: VoiceActingDirection? = null
     ): SynthesizedAudio
 
     fun streamStorySpeech(
         text: String,
         gender: VoiceGender,
         speed: Float,
-        localeTag: String
+        localeTag: String,
+        actingDirection: VoiceActingDirection? = null
     ): Flow<SynthesizedAudioChunk> = flow {
-        val full = synthesizeStorySpeech(text, gender, speed, localeTag)
+        val full = synthesizeStorySpeech(text, gender, speed, localeTag, actingDirection)
         emit(
             SynthesizedAudioChunk(
                 pcmBytes = full.pcmBytes,
@@ -136,14 +138,24 @@ class FirebaseStoryVoiceSynthesizer : StoryVoiceSynthesizer {
         text: String,
         gender: VoiceGender,
         speed: Float,
-        localeTag: String
+        localeTag: String,
+        actingDirection: VoiceActingDirection?
     ): Flow<SynthesizedAudioChunk> = flow {
-        val prompt = buildStoryPrompt(text, speed, localeTag)
+        val effectiveDirection = actingDirection ?: SpeakerVoiceDirector.direct(
+            rawSubtitle = text,
+            defaultGender = gender,
+            autoCharacterVoice = false
+        )
+        val prompt = buildStoryPrompt(effectiveDirection, speed, localeTag)
         var lastError: Throwable? = null
         var emittedAnyGlobal = false
 
-        // Limit to at most 2 voices per gender (primary + 1 backup) so failures never stall for 30+ seconds
-        val voicesToTry = gender.candidateVoiceNames.take(2)
+        // Limit to at most 2 voices per character/gender (primary + 1 backup) so failures never stall
+        val voicesToTry = buildList {
+            add(effectiveDirection.preferredGeminiVoice)
+            addAll(effectiveDirection.fallbackGeminiVoices)
+            addAll(gender.candidateVoiceNames)
+        }.distinct().take(2)
 
         for (voiceName in voicesToTry) {
             val model = getOrCreateModel(voiceName)
@@ -256,12 +268,13 @@ class FirebaseStoryVoiceSynthesizer : StoryVoiceSynthesizer {
         text: String,
         gender: VoiceGender,
         speed: Float,
-        localeTag: String
+        localeTag: String,
+        actingDirection: VoiceActingDirection?
     ): SynthesizedAudio {
         val out = ByteArrayOutputStream()
         var sampleRate = SynthesizedAudio.DEFAULT_SAMPLE_RATE_HZ
         var mimeType = "audio/pcm"
-        streamStorySpeech(text, gender, speed, localeTag).collect { chunk ->
+        streamStorySpeech(text, gender, speed, localeTag, actingDirection).collect { chunk ->
             sampleRate = chunk.sampleRateHz
             mimeType = chunk.mimeType
             out.write(chunk.pcmBytes)
@@ -302,17 +315,17 @@ class FirebaseStoryVoiceSynthesizer : StoryVoiceSynthesizer {
         private val HTML_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val HTTP_CODE_REGEX = Regex("\\b(400|401|403|404|408|429|500|502|503|504)\\b")
 
-        private fun buildStoryPrompt(text: String, speed: Float, localeTag: String): String {
-            val pace = when {
-                speed <= 0.82f -> "slowly"
-                speed >= 1.25f -> "briskly"
-                else -> "naturally"
+        private fun buildStoryPrompt(
+            direction: VoiceActingDirection,
+            speed: Float,
+            localeTag: String
+        ): String {
+            val paceHint = when {
+                speed <= 0.82f -> "Pace: slightly slow, deliberate, and dramatic."
+                speed >= 1.25f -> "Pace: brisk and energetic while staying completely natural."
+                else -> "Pace: natural cinematic dubbing cadence."
             }
-            return if (localeTag.startsWith("fa", ignoreCase = true)) {
-                "Read aloud $pace in natural, expressive Persian storytelling style: $text"
-            } else {
-                "Read aloud $pace in an expressive game narrator storytelling style: $text"
-            }
+            return SpeakerVoiceDirector.buildGeminiDubbingPrompt(direction, localeTag) + "\n$paceHint"
         }
 
         fun shouldDisableStreamingAfterError(t: Throwable): Boolean {

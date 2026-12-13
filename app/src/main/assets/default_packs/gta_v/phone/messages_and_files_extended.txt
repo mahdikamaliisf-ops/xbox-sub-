@@ -1,0 +1,25 @@
+Hey man, we got a repo job at Vespucci Beach. Get over here. | پیامک لامار: هی رفیق، یه کار توقیف ماشین تو ساحل وسپوچی داریم. زود خودتو برسون.
+Franklin, my boy! Come to Premium Deluxe Motorsport, I have work for you. | پیامک سیمئون: فرانکلین پسر گلم! بیا نمایشگاه پریمیوم دیلاکس، برات کار دارم.
+Meet me at the garment factory when you're ready to plan the score. | پیامک لستر: هر وقت برای طراحی نقشه سرقت آماده بودی بیا کارخانه پوشاک.
+Michael, stop ignoring my calls! Jimmy took your boat again! | پیامک آماندا: مایکل، جواب تلفن‌هامو بده! جیمی دوباره قایقتو برداشته رفته!
+Yo Dad, I'm kinda in trouble on the freeway. Need a hand ASAP! | پیامک جیمی: بابا، تو اتوبان بدجور گیر افتادم. خیلی فوری به کمکت نیاز دارم!
+We need to talk. Come to the observatory before sunset. | پیامک دیو نورتون: باید حرف بزنیم. قبل از غروب بیا رصدخانه.
+Trevor, the Lost MC are hitting our airfield! Get back to Sandy Shores! | پیامک ران: ترور، گروه لاست ام‌سی به فرودگاهمون حمله کردن! زود برگرد سندی شورز!
+Hey T, I found that guy Michael in Los Santos. Look at the address. | پیامک وید: هی ترور، اون یارو مایکل رو توی لوس سانتوس پیدا کردم. آدرسشو ببین.
+New Email from Eyefind: Your stock portfolio has been updated. | ایمیل جدید از آی‌فایند: سبد سهام شما در بورس به‌روزرسانی شد.
+New Email from Lifeinvader: Check out the latest prototype keynote. | ایمیل جدید از لایف‌اینویدر: مراسم رونمایی نمونه اولیه جدید را ببینید.
+New Email from Epsilon Program: Kifflom! Your path to enlightenment awaits. | ایمیل جدید از فرقه اپسیلون: کیفلوم! مسیر روشنگری منتظر شماست.
+New Email from Maude: Bounty target spotted near the quarry. Bring them in alive for extra cash. | ایمیل جدید از ماد: هدف جایزه‌بگیری نزدیک معدن دیده شده؛ اگه زنده بیاریش پول بیشتری می‌گیری.
+Steal the getaway vehicle and park it in a discreet location. | خودروی فرار را بدزدید و در مکانی خلوت و امن پارک کنید.
+Call Michael to mark the getaway location. | به مایکل زنگ بزنید تا محل خودروی فرار ثبت شود.
+Switch to Trevor to pilot the helicopter. | شخصیت را به ترور تغییر دهید تا هلیکوپتر را هدایت کنید.
+Switch to Franklin to provide sniper cover. | شخصیت را به فرانکلین تغییر دهید تا با اسنایپر پوشش دهید.
+Switch to Michael to breach the vault. | شخصیت را به مایکل تغییر دهید تا وارد خزانه شوید.
+Deliver the goods to the drop-off point. | محموله را به نقطه تحویل برسانید.
+Tail the target without getting too close. | هدف را تعقیب کنید اما بیش از حد نزدیک نشوید.
+Take a photo of the target and send it to Lester. | از هدف عکس بگیرید و برای لستر بفرستید.
+Go to the Ammu-Nation to buy a silencer and scope. | به فروشگاه اسلحه بروید و صداخفه‌کن و دوربین بخرید.
+Go to the clothing store to buy masks and boiler suits for the heist. | به فروشگاه پوشاک بروید و ماسک و لباس سرهمی برای سرقت بخرید.
+Drive to Paleto Bay. | به سمت پالتو بی رانندگی کنید.
+Escape the FIB agents. | از دست مأموران FIB فرار کنید.
+Destroy the Merryweather security team. | تیم امنیتی مری‌ودر را از بین ببرید.

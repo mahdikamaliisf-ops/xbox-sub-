@@ -6,7 +6,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -212,6 +214,9 @@ class FirebaseLiteEmotionCueFetcher : EmotionCueFetcher {
             val cfg = generationConfig {
                 temperature = 0.1f
                 maxOutputTokens = 28
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             }
             Firebase.ai(backend = GenerativeBackend.googleAI())
                 .generativeModel(
@@ -518,10 +523,12 @@ class SherpaOnnxOfflineTtsBackend(
         var producedWav: ByteArray? = null
 
         for ((modelGender, modelFiles) in candidates) {
+            val isNativeFemaleModel = isNativeFemaleCheckpoint(modelFiles)
             val formantShiftRatio = VoiceAudioSculptor.computeFormantShiftRatio(
                 targetGender = gender,
                 sourceModelGender = modelGender,
-                prosodyPitchOffset = prosody.pitchOffset
+                prosodyPitchOffset = prosody.pitchOffset,
+                isNativeFemaleModel = isNativeFemaleModel
             )
             val compensatedGenSpeed = VoiceAudioSculptor.computeCompensatedGenerationSpeed(
                 desiredEffectiveSpeed = effectiveSpeed,
@@ -530,7 +537,7 @@ class SherpaOnnxOfflineTtsBackend(
 
             val speedBucket = "%.2f".format(Locale.US, effectiveSpeed)
             val shiftBucket = "%.2f".format(Locale.US, formantShiftRatio)
-            val cacheKey = "${gender.id}|${modelGender.id}|$speedBucket|$shiftBucket|$spokenBody"
+            val cacheKey = "${gender.id}|${modelGender.id}|$isNativeFemaleModel|$speedBucket|$shiftBucket|$spokenBody"
 
             val cached = synchronized(wavCacheLock) { wavMemoryCache[cacheKey] }
             if (cached != null) {
@@ -663,9 +670,37 @@ class SherpaOnnxOfflineTtsBackend(
         private const val TAG = "SherpaOfflineTts"
         private const val MAX_LOCAL_WAV_CACHE_ENTRIES = 48
         private val INVISIBLE_BIDI_REGEX = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        private val PERSIAN_ESPEAK_PHONETIC_FIXES: List<Pair<String, String>> = listOf(
+            "چک‌پوینت" to "چک پوینت",
+            "چک پوینت" to "چک پوینت",
+            "ایکس‌باکس" to "ایکس باکس",
+            "پلی‌استیشن" to "پلی استیشن",
+            "بلک‌واتر" to "بلک واتر",
+            "لوس سانتوس" to "لوس سانتوس",
+            "لیبرتی سیتی" to "لیبرتی سیتی",
+            "دد آی" to "دد آی",
+            "دیمیتریسکو" to "دی می تری سکو",
+            "هایزنبرگ" to "هایزن برگ",
+            "پایتیتی" to "پای تیتی",
+            "یاماتای" to "یاما تای",
+            "آمبرلا" to "آمبرلا",
+            "ون در لیند" to "ون در لیند",
+            "آربی‌جی" to "آر پی جی",
+            "اف‌بی‌آی" to "اف بی آی",
+            "اس‌ام‌اس" to "پیامک",
+            "…" to "، ",
+            "..." to "، ",
+            " — " to "، ",
+            " - " to "، "
+        )
+
+        fun isNativeFemaleCheckpoint(files: SherpaVoiceModelFiles): Boolean {
+            val n = files.onnxFile.name.lowercase(Locale.US)
+            return n.contains("mana") || n.contains("female") || n.contains("woman")
+        }
 
         fun normalizeForEspeakPersian(input: String): String {
-            return input
+            var out = input
                 .replace(INVISIBLE_BIDI_REGEX, "")
                 .replace('ي', 'ی')
                 .replace('ى', 'ی')
@@ -676,6 +711,12 @@ class SherpaOnnxOfflineTtsBackend(
                 .replace('إ', 'ا')
                 .replace('ؤ', 'و')
                 .replace('ئ', 'ی')
+            for ((src, dst) in PERSIAN_ESPEAK_PHONETIC_FIXES) {
+                if (out.contains(src)) {
+                    out = out.replace(src, dst)
+                }
+            }
+            return out
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
         }

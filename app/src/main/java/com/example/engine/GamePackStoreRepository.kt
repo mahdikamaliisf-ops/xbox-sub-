@@ -106,21 +106,115 @@ object GamePackStoreRepository {
     }
 
     /**
-     * Fetches a remote Game Pack Store Catalog JSON from a GitHub Raw URL or custom server.
+     * Resolves GitHub repository shorthand or full GitHub URLs into a direct raw `catalog.json` URL.
+     * Examples:
+     * - `owner/repo` -> `https://raw.githubusercontent.com/owner/repo/main/packs/catalog.json`
+     * - `https://github.com/owner/repo` -> `https://raw.githubusercontent.com/owner/repo/main/packs/catalog.json`
+     * - `https://github.com/owner/repo/blob/main/packs/catalog.json` -> `https://raw.githubusercontent.com/owner/repo/main/packs/catalog.json`
+     * - `https://example.com/catalog.json` -> unchanged
+     */
+    internal fun resolveCatalogUrl(input: String): String {
+        val raw = input.trim().removeSuffix("/")
+        if (raw.isEmpty()) return ""
+
+        // Shorthand: owner/repo or owner/repo@branch
+        val shorthandMatch = Regex("^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:@([A-Za-z0-9_./-]+))?$").matchEntire(raw)
+        if (shorthandMatch != null) {
+            val owner = shorthandMatch.groupValues[1]
+            val repo = shorthandMatch.groupValues[2]
+            val branch = shorthandMatch.groupValues[3].ifBlank { "main" }
+            return "https://raw.githubusercontent.com/$owner/$repo/$branch/packs/catalog.json"
+        }
+
+        // Full GitHub blob URL -> raw.githubusercontent.com
+        val blobMatch = Regex(
+            "^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(raw)
+        if (blobMatch != null) {
+            val (owner, repo, branch, path) = blobMatch.destructured
+            return "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+        }
+
+        // GitHub tree URL -> <branch>/packs/catalog.json
+        val treeMatch = Regex(
+            "^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+)/tree/([^/]+)(?:/(.*))?$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(raw)
+        if (treeMatch != null) {
+            val owner = treeMatch.groupValues[1]
+            val repo = treeMatch.groupValues[2]
+            val branch = treeMatch.groupValues[3]
+            val subPath = treeMatch.groupValues[4].trim('/')
+            val targetPath = when {
+                subPath.endsWith(".json", ignoreCase = true) -> subPath
+                subPath.isEmpty() -> "packs/catalog.json"
+                else -> "$subPath/catalog.json"
+            }
+            return "https://raw.githubusercontent.com/$owner/$repo/$branch/$targetPath"
+        }
+
+        // GitHub repo root URL -> main/packs/catalog.json
+        val repoRootMatch = Regex(
+            "^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+?)(?:\\.git)?$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(raw)
+        if (repoRootMatch != null) {
+            val (owner, repo) = repoRootMatch.destructured
+            return "https://raw.githubusercontent.com/$owner/$repo/main/packs/catalog.json"
+        }
+
+        return raw
+    }
+
+    /**
+     * Resolves direct download URLs, GitHub blob links, and relative catalog paths (e.g. `dist/gtav_default.zip`).
+     */
+    internal fun resolvePackDownloadUrl(downloadUrl: String, baseCatalogUrl: String? = null): String {
+        val raw = downloadUrl.trim()
+        if (raw.isEmpty()) return ""
+
+        val blobMatch = Regex(
+            "^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(raw)
+        if (blobMatch != null) {
+            val (owner, repo, branch, path) = blobMatch.destructured
+            return "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+        }
+
+        if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
+            return raw
+        }
+
+        val base = baseCatalogUrl?.trim().orEmpty()
+        if (base.startsWith("https://", ignoreCase = true) || base.startsWith("http://", ignoreCase = true)) {
+            val baseDir = base.substringBefore('?').substringBeforeLast('/')
+            val cleanRel = raw.removePrefix("./").removePrefix("/")
+            return "$baseDir/$cleanRel"
+        }
+        return raw
+    }
+
+    /**
+     * Fetches a remote Game Pack Store Catalog JSON from a GitHub repo shorthand (`owner/repo`),
+     * GitHub Raw URL, or custom server.
      * Expected format:
-     * `[{"packId":"gtav_full","title":"GTA V Complete","titleFa":"جی‌تی‌ای ۵ کامل","downloadUrl":"https://.../gtav.zip","cueCount":85000,"sizeMb":4.2}]`
+     * `[{"packId":"gtav_full","title":"GTA V Complete","titleFa":"جی‌تی‌ای ۵ کامل","downloadUrl":"dist/gtav_default.zip","cueCount":85000,"sizeMb":4.2}]`
      * or `{"games": [...]}`.
      */
     suspend fun fetchRemoteCatalog(catalogUrl: String): Result<List<RemoteGamePackCatalogItem>> =
         withContext(Dispatchers.IO) {
-            val cleanUrl = catalogUrl.trim()
+            val cleanUrl = resolveCatalogUrl(catalogUrl)
             if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
-                return@withContext Result.failure(IllegalArgumentException("آدرس کاتالوگ باید با https:// یا http:// شروع شود."))
+                return@withContext Result.failure(
+                    IllegalArgumentException("آدرس مخزن نامعتبر است. مثال: owner/repo یا لینک https://...catalog.json")
+                )
             }
             runCatching {
                 val req = Request.Builder()
                     .url(cleanUrl)
-                    .header("User-Agent", "XboxSub-PackStore/2.0")
+                    .header("User-Agent", "XboxSub-PackStore/3.0")
                     .get()
                     .build()
                 storeHttpClient.newCall(req).execute().use { resp ->
@@ -128,12 +222,15 @@ object GamePackStoreRepository {
                         throw IllegalStateException("خطای سرور کاتالوگ (کد HTTP ${resp.code})")
                     }
                     val body = resp.body?.string().orEmpty().trim()
-                    parseRemoteCatalogJson(body)
+                    parseRemoteCatalogJson(body, cleanUrl)
                 }
             }
         }
 
-    internal fun parseRemoteCatalogJson(rawJson: String): List<RemoteGamePackCatalogItem> {
+    internal fun parseRemoteCatalogJson(
+        rawJson: String,
+        baseCatalogUrl: String? = null
+    ): List<RemoteGamePackCatalogItem> {
         val arr = if (rawJson.startsWith("[")) {
             JSONArray(rawJson)
         } else {
@@ -143,9 +240,10 @@ object GamePackStoreRepository {
         val out = mutableListOf<RemoteGamePackCatalogItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val url = o.optString("downloadUrl", o.optString("url", "")).trim()
+            val rawDownloadUrl = o.optString("downloadUrl", o.optString("url", "")).trim()
+            val resolvedUrl = resolvePackDownloadUrl(rawDownloadUrl, baseCatalogUrl)
             val title = o.optString("title", o.optString("name", "")).trim()
-            if (url.isEmpty() || title.isEmpty()) continue
+            if (resolvedUrl.isEmpty() || title.isEmpty()) continue
             val packId = o.optString("packId", o.optString("id", ""))
                 .trim()
                 .ifEmpty { title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_') }
@@ -154,7 +252,7 @@ object GamePackStoreRepository {
                     packId = packId,
                     title = title,
                     titleFa = o.optString("titleFa", title).trim(),
-                    downloadUrl = url,
+                    downloadUrl = resolvedUrl,
                     cueCount = o.optInt("cueCount", 0),
                     sizeMb = o.optDouble("sizeMb", 0.0).toFloat(),
                     descriptionFa = o.optString("descriptionFa", "").trim()
@@ -173,14 +271,14 @@ object GamePackStoreRepository {
         downloadUrl: String,
         preferredGameName: String? = null
     ): Result<LoadedGameSubtitlePack> = withContext(Dispatchers.IO) {
-        val cleanUrl = downloadUrl.trim()
+        val cleanUrl = resolvePackDownloadUrl(downloadUrl)
         if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
             return@withContext Result.failure(IllegalArgumentException("لینک دانلود باید با https:// یا http:// شروع شود."))
         }
         runCatching {
             val req = Request.Builder()
                 .url(cleanUrl)
-                .header("User-Agent", "XboxSub-PackStore/2.0")
+                .header("User-Agent", "XboxSub-PackStore/3.0")
                 .get()
                 .build()
             val fileName = cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank { "remote_game_pack.zip" }

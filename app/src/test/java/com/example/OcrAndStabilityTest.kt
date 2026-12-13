@@ -753,12 +753,15 @@ class OcrAndStabilityTest {
         assertTrue("Expected FREE cues", (loaded.summary.sectionCounts[ZoneGroup.FREE] ?: 0) >= 40)
 
         val rawFiles = com.example.engine.GameSubtitlePackRepository.listPackRawFiles(ctx, loaded.summary.packId)
-        assertEquals(4, rawFiles.size)
+        assertTrue("Expected at least 7 GTA V pack files (base + extended), got ${rawFiles.size}", rawFiles.size >= 7)
         val paths = rawFiles.map { it.relativePath }.toSet()
         assertTrue(paths.contains("dialogue/prologue_and_intro.srt"))
         assertTrue(paths.contains("guide/hud_and_controls.json"))
+        assertTrue(paths.contains("guide/gameplay_prompts_extended.json"))
         assertTrue(paths.contains("phone/smartphone_and_objectives.txt"))
+        assertTrue(paths.contains("phone/messages_and_files_extended.txt"))
         assertTrue(paths.contains("free/menus_and_alerts.json"))
+        assertTrue(paths.contains("free/menus_and_settings_extended.json"))
 
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
         val engine = com.example.engine.SubtitleScriptEngine(scope)

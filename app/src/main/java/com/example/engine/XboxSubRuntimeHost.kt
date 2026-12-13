@@ -66,6 +66,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     val adbClient = AdbProtocolClient(appContext)
     val stability = TextStabilityCoordinator()
     val subtitleScriptEngine = SubtitleScriptEngine(runtimeScope)
+    val gameAutoDetector = GameAutoDetector()
     val xboxAuthManager = MicrosoftXboxAuthManager(appContext, runtimeScope)
 
     val settings: StateFlow<AppSettingsState> = prefsRepo.settingsFlow
@@ -667,14 +668,19 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     suspend fun installAllBuiltInGamePacks(): List<LoadedGameSubtitlePack> {
         _isStoreBusy.value = true
         return try {
-            _storeStatusMessageFa.value = "در حال نصب هر ۸ بازی در پوشه‌های جداگانه..."
+            _storeStatusMessageFa.value = "در حال نصب و به‌روزرسانی هر ۸ بازی در پوشه‌های جداگانه..."
             val installed = withContext(Dispatchers.IO) {
-                GamePackStoreRepository.installAllBuiltInPacks(appContext, overwriteExisting = false)
+                GamePackStoreRepository.installAllBuiltInPacks(appContext, overwriteExisting = true)
             }
             subtitleScriptEngine.refreshInstalledPacks(appContext)
+            // Reload currently active pack if it was upgraded in place
+            val activePackId = subtitleScriptEngine.state.value.activePackId
+            if (activePackId.isNotBlank()) {
+                subtitleScriptEngine.loadPackById(appContext, activePackId)
+            }
             val totalLines = installed.sumOf { it.summary.totalCues }
             _storeStatusMessageFa.value =
-                "هر ${installed.size} بازی در پوشه‌های مستقل نصب شدند ($totalLines خط آماده تست) ✓ اکنون می‌توانید بدون تداخل بین بازی‌ها سوییچ کنید."
+                "هر ${installed.size} بازی در پوشه‌های مستقل نصب و به‌روز شدند ($totalLines خط کاربردی آماده) ✓"
             _statusBannerMessage.value = _storeStatusMessageFa.value
             installed
         } finally {
@@ -907,6 +913,29 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             prefsRepo.saveGameProfiles(customOnly)
             updateSettings { it.copy(activeGameProfileId = newId, currentGameTitle = cleanName) }
             _statusBannerMessage.value = "پروفایل «$cleanName» (کادرهای گوشی + تلویزیون) ذخیره شد."
+        }
+    }
+
+    /**
+     * Updates the currently active Game Profile (built-in or custom) with the user's latest edited OCR zones
+     * so changes made inside Xbox Play persist whenever that game profile is re-selected.
+     */
+    fun saveZonesToActiveGameProfile() {
+        runtimeScope.launch(Dispatchers.IO) {
+            val activeId = settings.value.activeGameProfileId
+            val currentZones = zones.value
+            prefsRepo.saveZones(currentZones)
+            val all = gameProfiles.value
+            val target = all.firstOrNull { it.id == activeId }
+            if (target != null) {
+                val updated = target.copy(phoneZones = currentZones)
+                val persisted = all.filter { !it.isBuiltIn || it.id == activeId }
+                    .map { if (it.id == activeId) updated else it }
+                prefsRepo.saveGameProfiles(persisted)
+                _statusBannerMessage.value = "چیدمان کادرهای OCR در پروفایل «${target.name}» ذخیره شد ✓"
+            } else {
+                _statusBannerMessage.value = "چیدمان کادرهای OCR ذخیره شد ✓"
+            }
         }
     }
 
@@ -1153,6 +1182,29 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         glossarySnapshot: List<GlossaryEntity>,
         enforceLatestSequence: Boolean
     ) {
+        // 0. Automatic Game & Scene Detection across all 8 AAA titles:
+        // If live OCR spots unmistakable signatures of another supported game (e.g. RDR2, RE Village, Tomb Raider),
+        // seamlessly switch profile & extract/activate its dedicated subtitle pack BEFORE matching this line!
+        if (settingsSnapshot.autoDetectGameEnabled) {
+            val currentPackId = subtitleScriptEngine.state.value.activePackId
+            val detected = gameAutoDetector.observeOcrText(
+                rawText = cleanEnglish,
+                currentActivePackId = currentPackId
+            )
+            if (detected != null && detected.entry.profileId != settingsSnapshot.activeGameProfileId) {
+                val entry = detected.entry
+                val existingLoaded = GameSubtitlePackRepository.loadPackById(appContext, entry.packId)
+                    ?: GamePackStoreRepository.installBuiltInGamePack(appContext, entry).getOrNull()
+                if (existingLoaded != null) {
+                    subtitleScriptEngine.refreshInstalledPacks(appContext)
+                    subtitleScriptEngine.activateLoadedPack(existingLoaded)
+                }
+                applyGameProfile(entry.profileId)
+                _statusBannerMessage.value =
+                    "🎮 بازی «${entry.titleFa}» خودکار شناسایی شد و مخزن زیرنویس آن فعال گردید ✓"
+            }
+        }
+
         val activeProfile = getActiveGameProfile()
         val packPolicy = if (activeProfile?.hasLinkedPack == true || subtitleScriptEngine.state.value.isLoaded) {
             activeProfile?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE

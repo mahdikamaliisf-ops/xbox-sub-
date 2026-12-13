@@ -695,6 +695,21 @@ class PersianTtsManager(
             }
             if (extractRes.isSuccess) {
                 runCatching { archive.delete() }
+                if (gender == VoiceGender.FEMALE) {
+                    updateFlow(
+                        DownloadProgressState(
+                            id = "tts_female",
+                            status = DownloadStatus.DOWNLOADING,
+                            downloadedBytes = 0L,
+                            totalBytes = 0L,
+                            progressPercent = 99
+                        ),
+                        "در حال بررسی ارتقا به صدای واقعی زن ایرانی (Mana-Persian-Piper)..."
+                    )
+                    withContext(Dispatchers.IO) {
+                        tryUpgradeToNativeFemaleManaModel(genderDir(gender))
+                    }
+                }
                 localBackend.invalidateVoice(gender)
                 val readyState = refreshPackState(gender)
                 localBackend.warmUp()
@@ -712,6 +727,76 @@ class PersianTtsManager(
         )
         if (gender == VoiceGender.MALE) _malePackState.value = refreshed else _femalePackState.value = refreshed
         return Result.failure(lastFailure)
+    }
+
+    private suspend fun tryUpgradeToNativeFemaleManaModel(femaleDir: File): Boolean {
+        val currentFiles = SherpaOnnxArchiveExtractor.resolveModelFiles(femaleDir) ?: return false
+        if (SherpaOnnxOfflineTtsBackend.isNativeFemaleCheckpoint(currentFiles)) return true
+        val modelRoot = currentFiles.onnxFile.parentFile ?: return false
+        val tempOnnx = File(modelRoot, "fa_IR-mana-medium.onnx.tmp")
+        val tempJson = File(modelRoot, "fa_IR-mana-medium.onnx.json.tmp")
+        return try {
+            val jsonRes = downloader.downloadWithResume(
+                id = "tts_female_mana_json",
+                url = MANA_FEMALE_JSON_URL,
+                targetFile = tempJson,
+                minExpectedBytes = 256L,
+                onProgress = { _ -> }
+            )
+            if (jsonRes.isFailure || ResumableDownloadManager.looksLikeHtmlError(tempJson)) {
+                return false
+            }
+            val generatedTokens = buildTokensTxtFromPiperJson(tempJson.readText(Charsets.UTF_8))
+                ?: return false
+
+            val onnxRes = downloader.downloadWithResume(
+                id = "tts_female_mana_onnx",
+                url = MANA_FEMALE_ONNX_URL,
+                targetFile = tempOnnx,
+                minExpectedBytes = 5L * 1024L * 1024L,
+                onProgress = { _ -> }
+            )
+            if (onnxRes.isFailure || ResumableDownloadManager.looksLikeHtmlError(tempOnnx)) {
+                return false
+            }
+
+            // Atomically replace the fallback male checkpoint inside fa_female/ with genuine Iranian female Mana ONNX
+            val finalOnnx = File(modelRoot, "fa_IR-mana-medium.onnx")
+            val finalTokens = File(modelRoot, "tokens.txt")
+            if (currentFiles.onnxFile.canonicalPath != finalOnnx.canonicalPath) {
+                runCatching { currentFiles.onnxFile.delete() }
+            }
+            if (finalOnnx.exists()) finalOnnx.delete()
+            if (!tempOnnx.renameTo(finalOnnx)) {
+                tempOnnx.copyTo(finalOnnx, overwrite = true)
+            }
+            finalTokens.writeText(generatedTokens, Charsets.UTF_8)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { tempOnnx.delete() }
+            runCatching { tempJson.delete() }
+        }
+    }
+
+    private fun buildTokensTxtFromPiperJson(rawJson: String): String? {
+        return runCatching {
+            val root = org.json.JSONObject(rawJson)
+            val map = root.optJSONObject("phoneme_id_map") ?: return null
+            val entries = mutableListOf<Pair<String, Int>>()
+            val keys = map.keys()
+            while (keys.hasNext()) {
+                val symbol = keys.next()
+                val arr = map.optJSONArray(symbol) ?: continue
+                if (arr.length() > 0) {
+                    entries.add(symbol to arr.optInt(0, -1))
+                }
+            }
+            val valid = entries.filter { it.second >= 0 }.sortedBy { it.second }
+            if (valid.size < 20) return null
+            valid.joinToString("\n") { (sym, id) -> "$sym $id" }
+        }.getOrNull()
     }
 
     fun deleteVoicePack(gender: VoiceGender) {
@@ -782,7 +867,24 @@ class PersianTtsManager(
     ): TtsPlaybackResult {
         val targetLangOption = TargetLanguageOption.fromValue(settings.targetLanguage)
         val persianOnly = (targetLangOption == TargetLanguageOption.PERSIAN)
-        var sanitized = TtsTextCleanup.sanitizeForSpeech(text, persianOnly = persianOnly)
+
+        // Direct character voice acting BEFORE sanitizing: strips speaker prefix ("آرتور:", "لارا:")
+        // and automatically selects Male/Female voice & dramatic style for the speaker!
+        val actingDirection = SpeakerVoiceDirector.direct(
+            rawSubtitle = text,
+            defaultGender = settings.voiceGender,
+            autoCharacterVoice = settings.autoCharacterVoiceEnabled,
+            activeGameTitle = settings.currentGameTitle,
+            activeProfileId = settings.activeGameProfileId
+        )
+        val effectiveGender = actingDirection.resolvedGender
+        val effectiveSettings = if (effectiveGender != settings.voiceGender) {
+            settings.copy(voiceGender = effectiveGender)
+        } else {
+            settings
+        }
+
+        var sanitized = TtsTextCleanup.sanitizeForSpeech(actingDirection.spokenText, persianOnly = persianOnly)
         if (sanitized.isEmpty()) {
             return TtsPlaybackResult.Skipped("متن فارسی قابل خواندنی پس از پاکسازی علائم اضافی باقی نماند.")
         }
@@ -793,7 +895,7 @@ class PersianTtsManager(
         if (!forceSpeak) {
             val exactRepeat = (sanitized == lastSpokenSanitized || normalizedFull == lastSpokenNormalized) &&
                 localeTag == lastSpokenLocaleTag
-            val initialDedupKey = "$localeTag|${settings.voiceGender.id}|$normalizedFull"
+            val initialDedupKey = "$localeTag|${effectiveGender.id}|$normalizedFull"
             val recentRepeat = recentSpokenTimes[initialDedupKey]?.let {
                 (nowMs - it) in 0L until SPEECH_DEDUP_WINDOW_MS
             } == true
@@ -826,7 +928,7 @@ class PersianTtsManager(
             }
         }
 
-        val dedupKey = "$localeTag|${settings.voiceGender.id}|$normalizedFull"
+        val dedupKey = "$localeTag|${effectiveGender.id}|$normalizedFull"
         val effectiveQueueMode = queueModeOverride ?: settings.ttsQueueMode
         val chunks = TtsTextCleanup.splitTextForSpeech(sanitized, maxChunkLength = 240)
         if (chunks.isEmpty()) {
@@ -838,36 +940,43 @@ class PersianTtsManager(
         }
 
         // Route OFFLINE_LOCAL and ONLINE_HYBRID_FEEL through the fast local Sherpa-ONNX engine
-        if (settings.ttsEngineMode == TtsEngineMode.OFFLINE_LOCAL ||
-            settings.ttsEngineMode == TtsEngineMode.ONLINE_HYBRID_FEEL
+        if (effectiveSettings.ttsEngineMode == TtsEngineMode.OFFLINE_LOCAL ||
+            effectiveSettings.ttsEngineMode == TtsEngineMode.ONLINE_HYBRID_FEEL
         ) {
             return speakViaLocalEngine(
                 sanitized = sanitized,
                 normalizedFull = normalizedFull,
                 chunks = chunks,
                 targetLangOption = targetLangOption,
-                settings = settings,
+                settings = effectiveSettings,
+                actingDirection = actingDirection,
                 effectiveQueueMode = effectiveQueueMode,
                 dedupKey = dedupKey,
                 nowMs = nowMs,
-                useOnlineEmotionCue = (settings.ttsEngineMode == TtsEngineMode.ONLINE_HYBRID_FEEL),
+                useOnlineEmotionCue = (effectiveSettings.ttsEngineMode == TtsEngineMode.ONLINE_HYBRID_FEEL),
                 forceSpeak = forceSpeak
             )
+        }
+
+        val activeSpeakerDisplay = if (actingDirection.speakerLabel.isNotBlank()) {
+            "${actingDirection.speakerLabel} (${effectiveGender.titleFa})"
+        } else {
+            effectiveGender.speakerName
         }
 
         _runtimeState.value = _runtimeState.value.copy(
             isSynthesizing = true,
             activeLocaleTag = targetLangOption.ttsLocaleTag,
             activeLanguageTitleFa = targetLangOption.titleFa,
-            activeSpeakerName = settings.voiceGender.speakerName,
+            activeSpeakerName = activeSpeakerDisplay,
             activeEngineMode = TtsEngineMode.STORY_VOICE_AI,
-            lastProsodyMoodFa = "روایت ابری Gemini",
+            lastProsodyMoodFa = "${actingDirection.emotionMoodFa} • دوبله ابری",
             lastErrorFa = "",
             lastNoticeIsFallback = false
         )
 
         return try {
-            val speedBucket = "%.1f".format(Locale.US, settings.ttsSpeechSpeed.coerceIn(0.6f, 1.8f))
+            val speedBucket = "%.1f".format(Locale.US, effectiveSettings.ttsSpeechSpeed.coerceIn(0.6f, 1.8f))
             val isQueueBusy = effectiveQueueMode == TtsQueueMode.QUEUE_ADD &&
                 queueWorkerJob?.isActive == true &&
                 (_runtimeState.value.isSpeaking || pendingQueueCount.get() > 0)
@@ -884,7 +993,9 @@ class PersianTtsManager(
 
             val prepared = chunks.map { chunkText ->
                 val itemId = UUID.randomUUID().toString()
-                val cacheKey = hashKey("${settings.voiceGender.id}|$speedBucket|${targetLangOption.ttsLocaleTag}|$chunkText")
+                val cacheKey = hashKey(
+                    "${effectiveGender.id}|${actingDirection.preferredGeminiVoice}|${actingDirection.sceneStyle.id}|$speedBucket|${targetLangOption.ttsLocaleTag}|$chunkText"
+                )
                 val cachedWavFile = File(ttsAudioCacheDir, "$cacheKey.wav")
                 var existingWav = readCachedWav(cacheKey, cachedWavFile)
                 if (existingWav == null) {
@@ -899,6 +1010,7 @@ class PersianTtsManager(
                     val channel = Channel<Result<SynthesizedAudioChunk>>(Channel.UNLIMITED)
                     val inflightDeferred = CompletableDeferred<ByteArray?>()
                     inFlightWavCache[cacheKey] = inflightDeferred
+                    val chunkDirection = actingDirection.copy(spokenText = chunkText)
                     val producerJob = playbackScope.launch(Dispatchers.IO) {
                         val pcmAccumulator = ByteArrayOutputStream()
                         var accSampleRate = SynthesizedAudio.DEFAULT_SAMPLE_RATE_HZ
@@ -906,9 +1018,10 @@ class PersianTtsManager(
                         try {
                             synthesizer.streamStorySpeech(
                                 text = chunkText,
-                                gender = settings.voiceGender,
-                                speed = settings.ttsSpeechSpeed,
-                                localeTag = targetLangOption.ttsLocaleTag
+                                gender = effectiveGender,
+                                speed = effectiveSettings.ttsSpeechSpeed,
+                                localeTag = targetLangOption.ttsLocaleTag,
+                                actingDirection = chunkDirection
                             ).collect { audioChunk ->
                                 accSampleRate = audioChunk.sampleRateHz
                                 pcmAccumulator.write(audioChunk.pcmBytes)
@@ -1057,7 +1170,7 @@ class PersianTtsManager(
                 mode = TtsEngineMode.STORY_VOICE_AI,
                 queuedCount = queuedCount,
                 localeTag = targetLangOption.ttsLocaleTag,
-                prosodyMoodFa = "روایت ابری Gemini"
+                prosodyMoodFa = "${actingDirection.emotionMoodFa} • دوبله ابری"
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -1070,7 +1183,8 @@ class PersianTtsManager(
                     normalizedFull = normalizedFull,
                     chunks = chunks,
                     targetLangOption = targetLangOption,
-                    settings = settings,
+                    settings = effectiveSettings,
+                    actingDirection = actingDirection,
                     effectiveQueueMode = effectiveQueueMode,
                     dedupKey = dedupKey,
                     nowMs = nowMs,
@@ -1103,7 +1217,8 @@ class PersianTtsManager(
         gender: VoiceGender,
         speed: Float,
         localeTag: String,
-        offlineReasonFa: String
+        offlineReasonFa: String,
+        actingDirection: VoiceActingDirection? = null
     ): Result<String> {
         return try {
             val audio = withTimeoutOrNull(OFFLINE_FALLBACK_CLOUD_TIMEOUT_MS) {
@@ -1111,7 +1226,8 @@ class PersianTtsManager(
                     text = text,
                     gender = gender,
                     speed = speed,
-                    localeTag = localeTag
+                    localeTag = localeTag,
+                    actingDirection = actingDirection
                 )
             }
             if (audio != null && audio.pcmBytes.isNotEmpty()) {
@@ -1140,6 +1256,7 @@ class PersianTtsManager(
         chunks: List<String>,
         targetLangOption: TargetLanguageOption,
         settings: AppSettingsState,
+        actingDirection: VoiceActingDirection,
         effectiveQueueMode: TtsQueueMode,
         dedupKey: String,
         nowMs: Long,
@@ -1163,7 +1280,8 @@ class PersianTtsManager(
                     gender = settings.voiceGender,
                     speed = settings.ttsSpeechSpeed,
                     localeTag = targetLangOption.ttsLocaleTag,
-                    offlineReasonFa = "بسته صدای آفلاین دانلود نشده است"
+                    offlineReasonFa = "بسته صدای آفلاین دانلود نشده است",
+                    actingDirection = actingDirection
                 )
                 if (fallbackRes.isSuccess) {
                     recordSpokenUtterance(sanitized, normalizedFull, targetLangOption.ttsLocaleTag, dedupKey, nowMs)
@@ -1172,14 +1290,18 @@ class PersianTtsManager(
                         mode = TtsEngineMode.STORY_VOICE_AI,
                         queuedCount = 0,
                         localeTag = targetLangOption.ttsLocaleTag,
-                        prosodyMoodFa = "پشتیبان ابری خودکار"
+                        prosodyMoodFa = "${actingDirection.emotionMoodFa} • پشتیبان ابری"
                     )
                 }
             }
             publishUiNotice(messageFa = missingMsg, isFallbackInfo = false)
             return TtsPlaybackResult.Failed(missingMsg)
         }
-        val baseProsody = StoryProsodyAnalyzer.analyze(sanitized)
+        val rawProsody = StoryProsodyAnalyzer.analyze(sanitized)
+        val baseProsody = rawProsody.copy(
+            pitchOffset = (rawProsody.pitchOffset + actingDirection.pitchBias).coerceIn(-0.14f, 0.14f),
+            rateMultiplier = (rawProsody.rateMultiplier * actingDirection.speedMultiplier).coerceIn(0.84f, 1.22f)
+        )
         val shouldFetchOnlineFeel = useOnlineEmotionCue && StoryProsodyAnalyzer.needsOnlineEmotionAnalysis(sanitized)
 
         val isQueueBusy = effectiveQueueMode == TtsQueueMode.QUEUE_ADD &&
@@ -1574,6 +1696,10 @@ class PersianTtsManager(
         private const val SHORT_CALLOUT_DEDUP_WINDOW_MS = 20_000L
         private const val OFFLINE_FALLBACK_CLOUD_TIMEOUT_MS = 7_000L
         private const val FIRST_CHUNK_TIMEOUT_MS = 24_000L
+        private const val MANA_FEMALE_ONNX_URL =
+            "https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/main/fa_IR-mana-medium.onnx"
+        private const val MANA_FEMALE_JSON_URL =
+            "https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/main/fa_IR-mana-medium.onnx.json"
 
         fun sanitizePersianForSpeech(input: String): String =
             TtsTextCleanup.sanitizeForSpeech(input, persianOnly = true)

@@ -47,14 +47,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
@@ -146,15 +152,24 @@ fun XboxStreamPlayerScreen(
     var showHudBar by remember { mutableStateOf(true) }
     var showZoneGuides by remember { mutableStateOf(false) }
     var isEditingZones by remember { mutableStateOf(false) }
+    var selectedEditZoneId by remember { mutableStateOf(1) }
+    var zoneEditorNoticeFa by remember { mutableStateOf("") }
     var showPackFileEditor by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    LaunchedEffect(zoneEditorNoticeFa) {
+        if (zoneEditorNoticeFa.isNotBlank()) {
+            delay(2_400L)
+            zoneEditorNoticeFa = ""
+        }
+    }
+
     BackHandler {
-        val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else {
-            onExitPlayer()
+        when {
+            isEditingZones -> isEditingZones = false
+            showPackFileEditor -> showPackFileEditor = false
+            webViewRef?.canGoBack() == true -> webViewRef?.goBack()
+            else -> onExitPlayer()
         }
     }
 
@@ -250,105 +265,328 @@ fun XboxStreamPlayerScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 2. Optional OCR Zone Frame Preview & Interactive Drag/Resize Editor inside Player
+            // 2. OCR Zone Frame Preview & Full Interactive Drag/Resize/Type Editor inside Player
+            // CRITICAL: Always render zone coordinates in physical LTR so IntOffset(x,y) and dragAmount.x
+            // align 1:1 with the game video frame and never mirror horizontally!
             if (showZoneGuides || isEditingZones) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val density = LocalDensity.current
-                    val fullW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                    val fullH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val density = LocalDensity.current
+                        val fullW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val fullH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-                    if (!isEditingZones) {
-                        ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                            zones.filter { it.isActive }.forEach { z ->
-                                val col = Color(z.group.defaultColorHex)
-                                drawRect(
-                                    color = col.copy(alpha = 0.78f),
-                                    topLeft = Offset(z.xPercent * size.width, z.yPercent * size.height),
-                                    size = Size(z.widthPercent * size.width, z.heightPercent * size.height),
-                                    style = Stroke(width = 3f)
-                                )
+                        if (!isEditingZones) {
+                            ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                                zones.filter { it.isActive }.forEach { z ->
+                                    val col = Color(z.group.defaultColorHex)
+                                    drawRect(
+                                        color = col.copy(alpha = 0.78f),
+                                        topLeft = Offset(z.xPercent * size.width, z.yPercent * size.height),
+                                        size = Size(z.widthPercent * size.width, z.heightPercent * size.height),
+                                        style = Stroke(width = 3f)
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        zones.filter { it.isActive }.forEach { z ->
-                            val col = Color(z.group.defaultColorHex)
-                            val boxW = (z.widthPercent * fullW).coerceAtLeast(64f)
-                            val boxH = (z.heightPercent * fullH).coerceAtLeast(42f)
-                            val boxX = (z.xPercent * fullW).coerceIn(0f, (fullW - boxW).coerceAtLeast(0f))
-                            val boxY = (z.yPercent * fullH).coerceIn(0f, (fullH - boxH).coerceAtLeast(0f))
-
+                        } else {
+                            // Subtle dimming backdrop while editing zones so active frames pop clearly
                             Box(
                                 modifier = Modifier
-                                    .offset { IntOffset(boxX.roundToInt(), boxY.roundToInt()) }
-                                    .size(
-                                        width = with(density) { boxW.toDp() },
-                                        height = with(density) { boxH.toDp() }
-                                    )
-                                    .background(col.copy(alpha = 0.20f))
-                                    .border(2.dp, col)
-                                    .pointerInput(z.id, fullW, fullH) {
-                                        detectDragGestures { change, dragAmount ->
-                                            change.consume()
-                                            viewModel.updateZone(z.id) { cur ->
-                                                val nextX = (cur.xPercent + dragAmount.x / fullW)
-                                                    .coerceIn(0f, (1f - cur.widthPercent).coerceAtLeast(0f))
-                                                val nextY = (cur.yPercent + dragAmount.y / fullH)
-                                                    .coerceIn(0f, (1f - cur.heightPercent).coerceAtLeast(0f))
-                                                cur.copy(xPercent = nextX, yPercent = nextY)
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Text(
-                                    text = "کادر ${z.group.titleFa}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.Black,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .background(col)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                                // Bottom-end resize handle
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.28f))
+                            )
+
+                            zones.filter { it.isActive }.forEach { z ->
+                                val col = Color(z.group.defaultColorHex)
+                                val isSelected = z.id == selectedEditZoneId
+                                val boxW = (z.widthPercent * fullW).coerceAtLeast(88f)
+                                val boxH = (z.heightPercent * fullH).coerceAtLeast(48f)
+                                val boxX = (z.xPercent * fullW).coerceIn(0f, (fullW - boxW).coerceAtLeast(0f))
+                                val boxY = (z.yPercent * fullH).coerceIn(0f, (fullH - boxH).coerceAtLeast(0f))
+
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(26.dp)
-                                        .background(col, RoundedCornerShape(topStart = 8.dp))
+                                        .offset { IntOffset(boxX.roundToInt(), boxY.roundToInt()) }
+                                        .size(
+                                            width = with(density) { boxW.toDp() },
+                                            height = with(density) { boxH.toDp() }
+                                        )
+                                        .background(col.copy(alpha = if (isSelected) 0.28f else 0.14f))
+                                        .border(
+                                            width = if (isSelected) 3.dp else 1.8.dp,
+                                            color = if (isSelected) col else col.copy(alpha = 0.75f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { selectedEditZoneId = z.id }
                                         .pointerInput(z.id, fullW, fullH) {
-                                            detectDragGestures { change, dragAmount ->
+                                            detectDragGestures(
+                                                onDragStart = { selectedEditZoneId = z.id }
+                                            ) { change, dragAmount ->
                                                 change.consume()
                                                 viewModel.updateZone(z.id) { cur ->
-                                                    val nextW = (cur.widthPercent + dragAmount.x / fullW)
-                                                        .coerceIn(0.12f, (1f - cur.xPercent).coerceAtLeast(0.12f))
-                                                    val nextH = (cur.heightPercent + dragAmount.y / fullH)
-                                                        .coerceIn(0.06f, (1f - cur.yPercent).coerceAtLeast(0.06f))
-                                                    cur.copy(widthPercent = nextW, heightPercent = nextH)
+                                                    val nextX = (cur.xPercent + dragAmount.x / fullW)
+                                                        .coerceIn(0f, (1f - cur.widthPercent).coerceAtLeast(0f))
+                                                    val nextY = (cur.yPercent + dragAmount.y / fullH)
+                                                        .coerceIn(0f, (1f - cur.heightPercent).coerceAtLeast(0f))
+                                                    cur.copy(xPercent = nextX, yPercent = nextY)
                                                 }
                                             }
                                         }
-                                )
-                            }
-                        }
+                                        .testTag("player_editable_zone_${z.id}")
+                                ) {
+                                    // Top-left label badge with coordinates
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .background(col, RoundedCornerShape(bottomEnd = 6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${z.id}• ${z.group.titleFa} (${(z.widthPercent * 100).roundToInt()}%×${(z.heightPercent * 100).roundToInt()}%)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.Black
+                                        )
+                                    }
 
-                        // Done editing pill
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.accent)
-                                .clickable { isEditingZones = false }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "تایید و قفل کادرها ✓",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.Black
-                            )
+                                    // Top-right quick hide/disable button for this zone
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(bottomStart = 8.dp))
+                                            .background(Color(0xCC0B1220))
+                                            .clickable {
+                                                viewModel.updateZone(z.id) { it.copy(isActive = false) }
+                                            }
+                                            .testTag("player_disable_zone_${z.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "خاموش کردن کادر",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+
+                                    // Large bottom-right physical LTR resize handle
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(topStart = 10.dp))
+                                            .background(col)
+                                            .pointerInput(z.id, fullW, fullH) {
+                                                detectDragGestures(
+                                                    onDragStart = { selectedEditZoneId = z.id }
+                                                ) { change, dragAmount ->
+                                                    change.consume()
+                                                    viewModel.updateZone(z.id) { cur ->
+                                                        val nextW = (cur.widthPercent + dragAmount.x / fullW)
+                                                            .coerceIn(0.10f, (1f - cur.xPercent).coerceAtLeast(0.10f))
+                                                        val nextH = (cur.heightPercent + dragAmount.y / fullH)
+                                                            .coerceIn(0.05f, (1f - cur.yPercent).coerceAtLeast(0.05f))
+                                                        cur.copy(widthPercent = nextW, heightPercent = nextH)
+                                                    }
+                                                }
+                                            }
+                                            .testTag("player_resize_zone_${z.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.OpenInFull,
+                                            contentDescription = "تغییر اندازه کادر",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Floating Interactive Zone Editor Control Dock (RTL for Persian controls)
+                            val selectedZone = zones.firstOrNull { it.id == selectedEditZoneId } ?: zones.firstOrNull()
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color(0xEE09101D))
+                                        .border(1.2.dp, palette.accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("player_zone_editor_dock")
+                                ) {
+                                    if (zoneEditorNoticeFa.isNotBlank()) {
+                                        Text(
+                                            text = zoneEditorNoticeFa,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.accent
+                                        )
+                                    }
+                                    // Row 1: Toggle & Select all 4 zones (including inactive ones!)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        zones.forEach { z ->
+                                            val col = Color(z.group.defaultColorHex)
+                                            val isSel = z.id == selectedEditZoneId
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(
+                                                        when {
+                                                            z.isActive && isSel -> col
+                                                            z.isActive -> col.copy(alpha = 0.25f)
+                                                            else -> Color.White.copy(alpha = 0.08f)
+                                                        }
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (isSel) col else col.copy(alpha = 0.45f),
+                                                        RoundedCornerShape(12.dp)
+                                                    )
+                                                    .clickable {
+                                                        if (isSel) {
+                                                            viewModel.updateZone(z.id) { it.copy(isActive = !it.isActive) }
+                                                        } else {
+                                                            selectedEditZoneId = z.id
+                                                            if (!z.isActive) {
+                                                                viewModel.updateZone(z.id) { it.copy(isActive = true) }
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    .testTag("player_zone_chip_${z.id}")
+                                            ) {
+                                                Text(
+                                                    text = (if (z.isActive) "✓ " else "+ ") + "${z.id}. ${z.group.titleFa}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (z.isActive && isSel) Color.Black else Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Row 2: Swap zone type, Reset, Save to Profile, Lock/Done
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        if (selectedZone != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(palette.secondary.copy(alpha = 0.22f))
+                                                    .border(1.dp, palette.secondary.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        val allGroups = ZoneGroup.entries
+                                                        val nextGroup = allGroups[(allGroups.indexOf(selectedZone.group) + 1) % allGroups.size]
+                                                        viewModel.updateZone(selectedZone.id) { cur ->
+                                                            cur.copy(
+                                                                isActive = true,
+                                                                group = nextGroup
+                                                            )
+                                                        }
+                                                        zoneEditorNoticeFa = "نوع کادر ${selectedZone.id} به «${nextGroup.titleFa}» تغییر کرد"
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    .testTag("player_zone_swap_group_btn")
+                                            ) {
+                                                Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(15.dp))
+                                                Text(
+                                                    text = "تغییر نوع: ${selectedZone.group.titleFa}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+
+                                        // Reset layout
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White.copy(alpha = 0.12f))
+                                                .clickable {
+                                                    viewModel.resetZones()
+                                                    zoneEditorNoticeFa = "چیدمان ۴ کادر به حالت پیش‌فرض بازگشت"
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                .testTag("player_zone_reset_btn")
+                                        ) {
+                                            Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = "ریست",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
+
+                                        // Save to active game profile
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color(0x33FFB300))
+                                                .border(1.dp, Color(0xFFFFB300), RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    viewModel.saveZonesToActiveGameProfile()
+                                                    zoneEditorNoticeFa = "کادرها در پروفایل «${activeProfile?.name ?: "فعلی"}» ذخیره شد ✓"
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                .testTag("player_zone_save_profile_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Save, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = "ذخیره در پروفایل",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFFD54F)
+                                            )
+                                        }
+
+                                        // Done & lock
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(palette.accent)
+                                                .clickable {
+                                                    viewModel.saveZonesToActiveGameProfile()
+                                                    isEditingZones = false
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                .testTag("player_zone_done_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = "تایید و قفل",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.Black
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -458,29 +696,61 @@ fun XboxStreamPlayerScreen(
                                 )
                             }
 
-                            IconButton(
-                                onClick = {
-                                    if (!showZoneGuides) {
-                                        showZoneGuides = true
-                                    } else if (!isEditingZones) {
-                                        isEditingZones = true
-                                    } else {
-                                        isEditingZones = false
-                                        showZoneGuides = false
-                                    }
-                                },
+                            // Prominent 1-Tap OCR Zone Editor Pill Button inside Built-in Xbox Play
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isEditingZones) Color(0xFFFFB300) else Color(0x33FFB300)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        Color(0xFFFFB300).copy(alpha = if (isEditingZones) 1f else 0.85f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable {
+                                        isEditingZones = !isEditingZones
+                                        if (isEditingZones) {
+                                            showZoneGuides = true
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("player_zone_edit_toggle_btn")
                             ) {
                                 Icon(
                                     if (isEditingZones) Icons.Filled.Edit else Icons.Filled.CropFree,
-                                    contentDescription = "نمایش و ویرایش کادرهای OCR",
-                                    tint = when {
-                                        isEditingZones -> Color(0xFFFFB300)
-                                        showZoneGuides -> palette.accent
-                                        else -> Color.White
-                                    },
+                                    contentDescription = "ویرایش کادرهای OCR",
+                                    tint = if (isEditingZones) Color.Black else Color(0xFFFFD54F),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isEditingZones) "قفل کادرها" else "ویرایش کادرها",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isEditingZones) Color.Black else Color(0xFFFFF3C4)
+                                )
+                            }
+
+                            // Quick passive frame border preview toggle (without entering edit mode)
+                            IconButton(
+                                onClick = {
+                                    if (isEditingZones) {
+                                        isEditingZones = false
+                                        showZoneGuides = false
+                                    } else {
+                                        showZoneGuides = !showZoneGuides
+                                    }
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .testTag("player_zone_guides_preview_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.CropFree,
+                                    contentDescription = "نمایش خطوط کادرها",
+                                    tint = if (showZoneGuides) palette.accent else Color.Gray,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

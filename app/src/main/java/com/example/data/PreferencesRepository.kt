@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val TRANSIENT_HOLD_MS = longPreferencesKey("transient_hold_ms")
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val VOICE_GENDER = stringPreferencesKey("voice_gender")
+        val AUTO_CHARACTER_VOICE = booleanPreferencesKey("auto_character_voice_enabled")
         val TTS_ENGINE_MODE = stringPreferencesKey("tts_engine_mode_v2")
         val TTS_QUEUE_MODE = stringPreferencesKey("tts_queue_mode")
         val TTS_SPEED = floatPreferencesKey("tts_speed")
@@ -68,6 +69,7 @@ class PreferencesRepository(private val context: Context) {
         val SAVE_RAW_HISTORY = booleanPreferencesKey("save_raw_history")
         val CURRENT_GAME_TITLE = stringPreferencesKey("current_game_title")
         val ACTIVE_GAME_PROFILE_ID = stringPreferencesKey("active_game_profile_id")
+        val AUTO_DETECT_GAME = booleanPreferencesKey("auto_detect_game_enabled")
         val AUTO_LEARN_ENABLED = booleanPreferencesKey("auto_learn_enabled")
         val REMOTE_PACK_CATALOG_URL = stringPreferencesKey("remote_pack_catalog_url")
         val REMEMBER_LAST_TAB = booleanPreferencesKey("remember_last_tab")
@@ -94,7 +96,8 @@ class PreferencesRepository(private val context: Context) {
             transientHoldDurationMs = prefs[Keys.TRANSIENT_HOLD_MS] ?: 2600L,
             ttsEnabled = prefs[Keys.TTS_ENABLED] ?: false,
             voiceGender = VoiceGender.fromId(prefs[Keys.VOICE_GENDER]),
-            ttsEngineMode = TtsEngineMode.fromId(prefs[Keys.TTS_ENGINE_MODE]),
+            autoCharacterVoiceEnabled = prefs[Keys.AUTO_CHARACTER_VOICE] ?: true,
+            ttsEngineMode = prefs[Keys.TTS_ENGINE_MODE]?.let { TtsEngineMode.fromId(it) } ?: TtsEngineMode.ONLINE_HYBRID_FEEL,
             ttsQueueMode = TtsQueueMode.fromId(prefs[Keys.TTS_QUEUE_MODE]),
             ttsSpeechSpeed = prefs[Keys.TTS_SPEED] ?: 1.0f,
             voiceServerBaseUrl = prefs[Keys.VOICE_SERVER_BASE_URL]
@@ -119,6 +122,7 @@ class PreferencesRepository(private val context: Context) {
             saveRawTextInHistory = prefs[Keys.SAVE_RAW_HISTORY] ?: false,
             currentGameTitle = prefs[Keys.CURRENT_GAME_TITLE] ?: "بازی عمومی",
             activeGameProfileId = prefs[Keys.ACTIVE_GAME_PROFILE_ID] ?: GameZoneProfile.ID_STANDARD,
+            autoDetectGameEnabled = prefs[Keys.AUTO_DETECT_GAME] ?: true,
             autoLearnEnabled = prefs[Keys.AUTO_LEARN_ENABLED] ?: true,
             remotePackCatalogUrl = prefs[Keys.REMOTE_PACK_CATALOG_URL] ?: "",
             rememberLastTab = prefs[Keys.REMEMBER_LAST_TAB] ?: true,
@@ -167,6 +171,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TRANSIENT_HOLD_MS] = state.transientHoldDurationMs
             prefs[Keys.TTS_ENABLED] = state.ttsEnabled
             prefs[Keys.VOICE_GENDER] = state.voiceGender.id
+            prefs[Keys.AUTO_CHARACTER_VOICE] = state.autoCharacterVoiceEnabled
             prefs[Keys.TTS_ENGINE_MODE] = state.ttsEngineMode.id
             prefs[Keys.TTS_QUEUE_MODE] = state.ttsQueueMode.id
             prefs[Keys.TTS_SPEED] = state.ttsSpeechSpeed
@@ -189,6 +194,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SAVE_RAW_HISTORY] = state.saveRawTextInHistory
             prefs[Keys.CURRENT_GAME_TITLE] = state.currentGameTitle
             prefs[Keys.ACTIVE_GAME_PROFILE_ID] = state.activeGameProfileId
+            prefs[Keys.AUTO_DETECT_GAME] = state.autoDetectGameEnabled
             prefs[Keys.AUTO_LEARN_ENABLED] = state.autoLearnEnabled
             prefs[Keys.REMOTE_PACK_CATALOG_URL] = state.remotePackCatalogUrl
             prefs[Keys.REMEMBER_LAST_TAB] = state.rememberLastTab

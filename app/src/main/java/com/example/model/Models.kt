@@ -540,9 +540,9 @@ enum class VoiceGender(
     MALE(
         id = "MALE",
         titleFa = "صدای مرد",
-        speakerName = "آرش (فارسی ایرانی • امیر)",
+        speakerName = "آرش (دوبله سینمایی مرد • امیر)",
         geminiVoiceName = "Charon",
-        fallbackVoiceNames = listOf("Fenrir", "Orus", "Puck"),
+        fallbackVoiceNames = listOf("Orus", "Fenrir", "Puck"),
         packPathSuffix = "vits-piper-fa_IR-amir-medium.tar.bz2",
         fallbackPackPathSuffix = "vits-piper-fa_IR-ganji-medium.tar.bz2",
         approxSizeMb = 63
@@ -550,9 +550,9 @@ enum class VoiceGender(
     FEMALE(
         id = "FEMALE",
         titleFa = "صدای زن",
-        speakerName = "طنین (فارسی ایرانی • فرمنت زنانه)",
-        geminiVoiceName = "Kore",
-        fallbackVoiceNames = listOf("Sulafat", "Leda", "Zephyr", "Aoede"),
+        speakerName = "منا (دوبله سینمایی زن • ایرانی)",
+        geminiVoiceName = "Aoede",
+        fallbackVoiceNames = listOf("Kore", "Leda", "Zephyr", "Sulafat"),
         packPathSuffix = "vits-piper-fa_IR-ganji_adabi-medium.tar.bz2",
         fallbackPackPathSuffix = "vits-piper-fa_IR-amir-medium.tar.bz2",
         approxSizeMb = 63
@@ -639,7 +639,8 @@ data class AppSettingsState(
     val transientHoldDurationMs: Long = 2600L,
     val ttsEnabled: Boolean = false,
     val voiceGender: VoiceGender = VoiceGender.MALE,
-    val ttsEngineMode: TtsEngineMode = TtsEngineMode.OFFLINE_LOCAL,
+    val autoCharacterVoiceEnabled: Boolean = true,
+    val ttsEngineMode: TtsEngineMode = TtsEngineMode.ONLINE_HYBRID_FEEL,
     val ttsQueueMode: TtsQueueMode = TtsQueueMode.QUEUE_ADD,
     val ttsSpeechSpeed: Float = 1.0f,
     val voiceServerBaseUrl: String = DEFAULT_VOICE_SERVER_URL,
@@ -661,6 +662,7 @@ data class AppSettingsState(
     val saveRawTextInHistory: Boolean = false,
     val currentGameTitle: String = "بازی عمومی",
     val activeGameProfileId: String = GameZoneProfile.ID_STANDARD,
+    val autoDetectGameEnabled: Boolean = true,
     val autoLearnEnabled: Boolean = true,
     val remotePackCatalogUrl: String = "",
     val rememberLastTab: Boolean = true,

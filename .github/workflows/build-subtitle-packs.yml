@@ -1,0 +1,52 @@
+name: Build Subtitle Packs Hub
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'packs/custom/**'
+      - 'packs/build_packs.py'
+      - 'app/src/main/assets/default_packs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-packs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build 8-game subtitle packs and catalog.json
+        run: python3 packs/build_packs.py
+
+      - name: Commit updated packs/dist and packs/catalog.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packs/dist/*.zip packs/catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(packs): rebuild subtitle packs and catalog.json [skip ci]"
+            git push
+          else
+            echo "No subtitle pack changes to commit."
+          fi
+
+      - name: Publish packs to packs-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view packs-latest >/dev/null 2>&1; then
+            gh release upload packs-latest packs/dist/*.zip packs/catalog.json --clobber
+          else
+            gh release create packs-latest packs/dist/*.zip packs/catalog.json \
+              --title "XboxSub Subtitle Packs (Latest)" \
+              --notes "Auto-built downloadable subtitle packs for all 8 games (GTA V, GTA IV, RDR2, Tomb Raider Trilogy, Resident Evil 7 & Village)."
+          fi

@@ -759,6 +759,33 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
+                                "تشخیص خودکار بازی و سوییچ آنی مخزن زیرنویس (۸ بازی)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                "با دیدن نام شخصیت‌ها یا محیط بازی روی صفحه، خودکار پروفایل و پوشه زیرنویس همان بازی را فعال می‌کند",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.autoDetectGameEnabled,
+                            onCheckedChange = { c ->
+                                viewModel.updateSettings { it.copy(autoDetectGameEnabled = c) }
+                            },
+                            modifier = Modifier.testTag("auto_detect_game_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
                                 "تقویت تشخیص زیرنویس‌های سفید بدون حاشیه (GTA V و صحنه‌های روشن)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -1088,6 +1115,37 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
+
+                                    // Auto-Character Male/Female Voice Director Toggle
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .glassSurface(cornerRadius = 12.dp, fillAlpha = 0.36f)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Text(
+                                                "تشخیص خودکار صدای زن/مرد برای شخصیت‌های بازی",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.textPrimary
+                                            )
+                                            Text(
+                                                "وقتی لارا، سیدی یا میا حرف می‌زند خودکار صدای زن، و برای آرتور، ترور یا ایتن صدای مرد پخش می‌شود",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                        Switch(
+                                            checked = settings.autoCharacterVoiceEnabled,
+                                            onCheckedChange = { c ->
+                                                viewModel.updateSettings { it.copy(autoCharacterVoiceEnabled = c) }
+                                            },
+                                            modifier = Modifier.testTag("settings_auto_character_voice_switch")
+                                        )
+                                    }
                                 }
 
                                 // 3. Queue Policy
@@ -1193,6 +1251,33 @@ fun SettingsScreen(
                                             Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("تست پخش صدا (${settings.ttsEngineMode.badgeFa})", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
+                                    // Quick Dual Dramatic Character Preview (Male vs Female)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.testSpeakSample("آرتور: آروم باش پسر... اگه حواسمون نباشه، کلانتر تا چند دقیقه دیگه سر می‌رسه!")
+                                            },
+                                            enabled = !ttsRuntime.isSynthesizing,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f).testTag("tts_preview_male_story_btn")
+                                        ) {
+                                            Text("تست داستانی مرد", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.testSpeakSample("لارا: هیس! صداشو شنیدی؟ یه چیزی توی این معبد تاریک هنوز زنده‌ست!")
+                                            },
+                                            enabled = !ttsRuntime.isSynthesizing,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f).testTag("tts_preview_female_story_btn")
+                                        ) {
+                                            Text("تست داستانی زن", style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
 

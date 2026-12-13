@@ -30,22 +30,34 @@ object VoiceAudioSculptor {
     /**
      * Computes the target vocal-tract formant/pitch shift ratio for the requested [targetGender]
      * synthesized from [sourceModelGender], modulated gently by [prosodyPitchOffset].
+     *
+     * When [isNativeFemaleModel] is true (e.g., genuine Iranian female Mana-Persian-Piper ONNX),
+     * keeps ratio centered at 1.0x with zero artificial pitch shifting!
+     * When falling back to a male base model for female output, uses a gentle warm lift (~1.18x)
+     * instead of harsh chipmunk resampling.
      */
     fun computeFormantShiftRatio(
         targetGender: VoiceGender,
         sourceModelGender: VoiceGender,
-        prosodyPitchOffset: Float
+        prosodyPitchOffset: Float,
+        isNativeFemaleModel: Boolean = false
     ): Float {
         return when (targetGender) {
             VoiceGender.FEMALE -> {
-                // Calibrated for genuine Iranian Persian checkpoints (`ganji_adabi` ~1.33x, `amir` ~1.34x)
-                val base = if (sourceModelGender == VoiceGender.FEMALE) 1.33f else 1.34f
-                (base + prosodyPitchOffset * 0.42f).coerceIn(1.24f, 1.42f)
+                if (isNativeFemaleModel) {
+                    (1.00f + prosodyPitchOffset * 0.22f).coerceIn(0.95f, 1.06f)
+                } else {
+                    val base = if (sourceModelGender == VoiceGender.FEMALE) 1.18f else 1.19f
+                    (base + prosodyPitchOffset * 0.28f).coerceIn(1.13f, 1.24f)
+                }
             }
             VoiceGender.MALE -> {
-                // Keep Iranian `amir` natural & rich; slightly deepen `ganji_adabi` if used as male fallback
-                val base = if (sourceModelGender == VoiceGender.MALE) 0.98f else 0.96f
-                (base + prosodyPitchOffset * 0.35f).coerceIn(0.88f, 1.06f)
+                if (isNativeFemaleModel) {
+                    (0.84f + prosodyPitchOffset * 0.22f).coerceIn(0.80f, 0.90f)
+                } else {
+                    val base = if (sourceModelGender == VoiceGender.MALE) 0.98f else 0.96f
+                    (base + prosodyPitchOffset * 0.28f).coerceIn(0.90f, 1.05f)
+                }
             }
         }
     }
@@ -199,45 +211,44 @@ object VoiceAudioSculptor {
     }
 
     /**
-     * Sculpting EQ for authentic, silky female Persian voice:
-     * - 165 Hz 1-pole high-pass removes residual male chest resonance
-     * - Gentle presence/air boost around >2.6 kHz adds bright feminine clarity
-     * - 8.2 kHz gentle low-pass smooths any digital sibilance/buzz
+     * Sculpting EQ for warm, natural female Persian dubbing voice:
+     * - 145 Hz high-pass gently cleans heavy chest rumble without sounding thin
+     * - Smooth air/presence sheen (+16% above 2.3 kHz) for crisp dialogue clarity
+     * - 7.2 kHz soft low-pass removes digital fizz/sibilance
      */
     private fun applyFemaleVoiceEq(samples: FloatArray, sampleRateHz: Int) {
-        // 1) High-pass at 170 Hz to remove residual male chest resonance
-        applyOnePoleHighPass(samples, cutoffHz = 170f, sampleRateHz = sampleRateHz)
+        applyOnePoleHighPass(samples, cutoffHz = 145f, sampleRateHz = sampleRateHz)
 
-        // 2) Gentle high-frequency presence & silkiness lift (+24% HF air above ~2.4 kHz)
-        val splitAlpha = exp(-2.0 * PI * 2400.0 / sampleRateHz).toFloat()
+        val splitAlpha = exp(-2.0 * PI * 2300.0 / sampleRateHz).toFloat()
         var lowState = 0f
         for (i in samples.indices) {
             val x = samples[i]
             lowState = (1f - splitAlpha) * x + splitAlpha * lowState
             val high = x - lowState
-            samples[i] = lowState * 0.93f + high * 1.24f
+            samples[i] = lowState * 0.96f + high * 1.16f
         }
 
-        // 3) Soft low-pass de-harshness at 7.8 kHz for natural Iranian feminine timbre
-        applyOnePoleLowPass(samples, cutoffHz = 7800f, sampleRateHz = sampleRateHz)
+        applyOnePoleLowPass(samples, cutoffHz = 7200f, sampleRateHz = sampleRateHz)
     }
 
     /**
-     * Clean studio mastering EQ for Male voice:
-     * - 75 Hz high-pass cleans sub-bass rumble while preserving full baritone richness
-     * - Subtle clarity presence lift (+12% above 2.4 kHz) for speech intelligibility over game audio
+     * Cinematic studio mastering EQ for Male voice:
+     * - 70 Hz high-pass removes sub-bass rumble while keeping warm baritone body
+     * - Gentle speech intelligibility presence (+14% above 2.2 kHz) + 8.5 kHz smoothness
      */
     private fun applyMaleVoiceEq(samples: FloatArray, sampleRateHz: Int) {
-        applyOnePoleHighPass(samples, cutoffHz = 75f, sampleRateHz = sampleRateHz)
+        applyOnePoleHighPass(samples, cutoffHz = 70f, sampleRateHz = sampleRateHz)
 
-        val splitAlpha = exp(-2.0 * PI * 2400.0 / sampleRateHz).toFloat()
+        val splitAlpha = exp(-2.0 * PI * 2200.0 / sampleRateHz).toFloat()
         var lowState = 0f
         for (i in samples.indices) {
             val x = samples[i]
             lowState = (1f - splitAlpha) * x + splitAlpha * lowState
             val high = x - lowState
-            samples[i] = lowState + high * 1.12f
+            samples[i] = lowState * 1.03f + high * 1.14f
         }
+
+        applyOnePoleLowPass(samples, cutoffHz = 8500f, sampleRateHz = sampleRateHz)
     }
 
     private fun applyOnePoleHighPass(samples: FloatArray, cutoffHz: Float, sampleRateHz: Int) {

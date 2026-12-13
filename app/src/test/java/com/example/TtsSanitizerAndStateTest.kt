@@ -128,7 +128,7 @@ class TtsSanitizerAndStateTest {
         assertEquals(1.25f, loaded.ttsSpeechSpeed, 0.01f)
         assertEquals(3100L, loaded.transientHoldDurationMs)
         assertEquals("https://cdn.example.org/voices/fa_IR", loaded.voiceServerBaseUrl)
-        assertEquals(TtsEngineMode.OFFLINE_LOCAL, loaded.ttsEngineMode)
+        assertEquals(TtsEngineMode.ONLINE_HYBRID_FEEL, loaded.ttsEngineMode)
 
         val memDb = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -323,14 +323,16 @@ class TtsSanitizerAndStateTest {
                 text: String,
                 gender: VoiceGender,
                 speed: Float,
-                localeTag: String
+                localeTag: String,
+                actingDirection: com.example.engine.VoiceActingDirection?
             ): SynthesizedAudio = SynthesizedAudio(firstChunk.pcmBytes + secondChunk.pcmBytes, 24_000)
 
             override fun streamStorySpeech(
                 text: String,
                 gender: VoiceGender,
                 speed: Float,
-                localeTag: String
+                localeTag: String,
+                actingDirection: com.example.engine.VoiceActingDirection?
             ) = kotlinx.coroutines.flow.flow {
                 emit(firstChunk)
                 delay(450)
@@ -386,8 +388,9 @@ class TtsSanitizerAndStateTest {
     }
 
     @Test
-    fun `female voice uses flagship Kore voice with resilient fallbacks and pipelined queue overlaps under 400ms`() = runBlocking {
-        assertEquals("Kore", VoiceGender.FEMALE.geminiVoiceName)
+    fun `female voice uses flagship Aoede voice with resilient fallbacks and pipelined queue overlaps under 400ms`() = runBlocking {
+        assertEquals("Aoede", VoiceGender.FEMALE.geminiVoiceName)
+        assertTrue(VoiceGender.FEMALE.candidateVoiceNames.contains("Kore"))
         assertTrue(VoiceGender.FEMALE.candidateVoiceNames.size >= 4)
         assertTrue(VoiceGender.FEMALE.fallbackPackPathSuffix?.contains("amir-medium.tar.bz2") == true)
 
@@ -398,7 +401,8 @@ class TtsSanitizerAndStateTest {
                 text: String,
                 gender: VoiceGender,
                 speed: Float,
-                localeTag: String
+                localeTag: String,
+                actingDirection: com.example.engine.VoiceActingDirection?
             ): SynthesizedAudio {
                 synthCalls.add(text)
                 return SynthesizedAudio(ByteArray(1200) { 3 }, 24_000)
@@ -408,7 +412,8 @@ class TtsSanitizerAndStateTest {
                 text: String,
                 gender: VoiceGender,
                 speed: Float,
-                localeTag: String
+                localeTag: String,
+                actingDirection: com.example.engine.VoiceActingDirection?
             ) = kotlinx.coroutines.flow.flow {
                 synthCalls.add(text)
                 delay(220)
@@ -482,7 +487,8 @@ class TtsSanitizerAndStateTest {
                 text: String,
                 gender: VoiceGender,
                 speed: Float,
-                localeTag: String
+                localeTag: String,
+                actingDirection: com.example.engine.VoiceActingDirection?
             ): SynthesizedAudio {
                 throw IllegalStateException("<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>Denied</body></html>")
             }
@@ -777,20 +783,27 @@ class TtsSanitizerAndStateTest {
         val maleRatio = com.example.engine.VoiceAudioSculptor.computeFormantShiftRatio(
             VoiceGender.MALE, VoiceGender.MALE, 0f
         )
-        val femaleRatio = com.example.engine.VoiceAudioSculptor.computeFormantShiftRatio(
-            VoiceGender.FEMALE, VoiceGender.FEMALE, 0f
+        val femaleFallbackRatio = com.example.engine.VoiceAudioSculptor.computeFormantShiftRatio(
+            VoiceGender.FEMALE, VoiceGender.FEMALE, 0f, isNativeFemaleModel = false
         )
-        assertTrue("Female formant ratio ($femaleRatio) must be significantly higher than male ($maleRatio)", femaleRatio >= 1.25f && femaleRatio > maleRatio)
+        val nativeFemaleRatio = com.example.engine.VoiceAudioSculptor.computeFormantShiftRatio(
+            VoiceGender.FEMALE, VoiceGender.FEMALE, 0f, isNativeFemaleModel = true
+        )
+        assertTrue(
+            "Fallback female ratio ($femaleFallbackRatio) must lift cleanly without chipmunk screech (1.13..1.24)",
+            femaleFallbackRatio in 1.13f..1.24f && femaleFallbackRatio > maleRatio
+        )
+        assertEquals(1.00f, nativeFemaleRatio, 0.01f)
 
         val maleOut = com.example.engine.VoiceAudioSculptor.sculptSamples(raw, sr, VoiceGender.MALE, maleRatio)
-        val femaleOut = com.example.engine.VoiceAudioSculptor.sculptSamples(raw, sr, VoiceGender.FEMALE, femaleRatio)
+        val femaleOut = com.example.engine.VoiceAudioSculptor.sculptSamples(raw, sr, VoiceGender.FEMALE, femaleFallbackRatio)
 
         assertTrue(com.example.engine.VoiceAudioSculptor.hasAudibleSignal(maleOut))
         assertTrue(com.example.engine.VoiceAudioSculptor.hasAudibleSignal(femaleOut))
         assertTrue(femaleOut.all { it.isFinite() && it in -1.0f..1.0f })
         assertTrue(maleOut.all { it.isFinite() && it in -1.0f..1.0f })
 
-        // Verify higher zero-crossing rate (higher pitch/formant brightness) for female output
+        // Verify higher zero-crossing rate (warmer natural female register) for female fallback output
         fun zeroCrossingRate(arr: FloatArray): Double {
             var crossings = 0
             for (i in 1 until arr.size) {
@@ -800,7 +813,7 @@ class TtsSanitizerAndStateTest {
         }
         assertTrue(
             "Expected female zero-crossing rate > male",
-            zeroCrossingRate(femaleOut) > zeroCrossingRate(maleOut) * 1.15
+            zeroCrossingRate(femaleOut) > zeroCrossingRate(maleOut) * 1.08
         )
 
         // Edge cases: empty / all-NaN / all-zero never crash
@@ -1049,7 +1062,8 @@ class TtsSanitizerAndStateTest {
             text: String,
             gender: VoiceGender,
             speed: Float,
-            localeTag: String
+            localeTag: String,
+            actingDirection: com.example.engine.VoiceActingDirection?
         ): SynthesizedAudio {
             if (shouldFail) {
                 throw IllegalStateException("خطای آزمایشی اتصال به سرویس")

@@ -281,6 +281,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCurrentLayoutAsGameProfile(name: String) = host.saveCurrentLayoutAsGameProfile(name)
 
+    fun saveZonesToActiveGameProfile() = host.saveZonesToActiveGameProfile()
+
     fun deleteGameProfile(profileId: String) = host.deleteGameProfile(profileId)
 
     // ==================== EXPERIMENTAL PS5 / CONSOLE SUBTITLE PACKS (ZIP/RAR/ALL) ====================
