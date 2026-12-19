@@ -7,6 +7,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -90,24 +91,26 @@ fun TvAppTheme(
     preset: TvThemePreset = TvThemePreset.XBOX_NEON,
     content: @Composable () -> Unit
 ) {
-    val palette = preset.toPalette()
-    val scheme = darkColorScheme(
-        primary = palette.accent,
-        onPrimary = Color.Black,
-        primaryContainer = XboxGreen,
-        onPrimaryContainer = Color.White,
-        secondary = palette.secondary,
-        onSecondary = Color.Black,
-        tertiary = SubtitleYellow,
-        onTertiary = Color.Black,
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.card,
-        onSurfaceVariant = palette.textSecondary,
-        outline = palette.border
-    )
+    val palette = remember(preset) { preset.toPalette() }
+    val scheme = remember(palette) {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = Color.Black,
+            primaryContainer = XboxGreen,
+            onPrimaryContainer = Color.White,
+            secondary = palette.secondary,
+            onSecondary = Color.Black,
+            tertiary = SubtitleYellow,
+            onTertiary = Color.Black,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.card,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border
+        )
+    }
     CompositionLocalProvider(LocalTvThemePalette provides palette) {
         MaterialTheme(
             colorScheme = scheme,

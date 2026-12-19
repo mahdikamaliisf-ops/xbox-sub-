@@ -35,8 +35,8 @@ class TvHttpServerAndWatchdogTest {
         val pingJson = JSONObject(ping.bodyJson)
         assertTrue(pingJson.getBoolean("ok"))
         assertEquals("XboxSub-TV", pingJson.getString("app"))
-        assertEquals(6, pingJson.getInt("versionCode"))
-        assertEquals("2.4.0", pingJson.getString("versionName"))
+        assertEquals(7, pingJson.getInt("versionCode"))
+        assertEquals("2.5.0", pingJson.getString("versionName"))
 
         val rootPing = TvHttpServer.routeRequest("GET", "/", "")
         assertEquals(200, rootPing.statusCode)
@@ -49,7 +49,7 @@ class TvHttpServerAndWatchdogTest {
         assertEquals(200, ver.statusCode)
         val verJson = JSONObject(ver.bodyJson)
         assertEquals("com.aistudio.xboxsub.tv", verJson.getString("packageName"))
-        assertEquals(6, verJson.getInt("versionCode"))
+        assertEquals(7, verJson.getInt("versionCode"))
     }
 
     @Test
@@ -435,5 +435,109 @@ class TvHttpServerAndWatchdogTest {
         val startRes = TvHttpServer.routeRequest("POST", "/launch", """{"forceStartOverlay":true}""")
         assertEquals(200, startRes.statusCode)
         assertTrue(forceStartCallbackCalled)
+    }
+
+    @Test
+    fun `tv game profiles save, mess up settings, and restore exact coordinates and style in one tap`() {
+        val store = TvPreferencesStore(context)
+
+        // 1. Configure preferred GTA V layout + style + theme
+        TvReceiverManager.setThemePreset(TvThemePreset.GTA_VI)
+        TvReceiverManager.updateGroupConfig(TvGroupType.SUBTITLE) {
+            it.copy(
+                xPercent = 0.08f,
+                yPercent = 0.79f,
+                widthPercent = 0.84f,
+                heightPercent = 0.16f,
+                fontSizeSp = 34f,
+                textColorHex = 0xFFFFD600L,
+                bgOpacity = 0.55f,
+                hasBorder = false
+            )
+        }
+        val saved = TvReceiverManager.saveCurrentAsProfile("GTA V تست من", "تنظیم نهایی")
+        assertNotNull(saved)
+        assertEquals(saved!!.id, TvReceiverManager.activeProfileId.value)
+
+        // 2. Mess up settings completely
+        TvReceiverManager.setThemePreset(TvThemePreset.STEALTH_OLED)
+        TvReceiverManager.updateGroupConfig(TvGroupType.SUBTITLE) {
+            it.copy(
+                xPercent = 0.45f,
+                yPercent = 0.10f,
+                widthPercent = 0.25f,
+                heightPercent = 0.30f,
+                fontSizeSp = 16f,
+                textColorHex = 0xFFEF4444L,
+                hasBorder = true
+            )
+        }
+        assertEquals(16f, TvReceiverManager.groupConfigs.value[TvGroupType.SUBTITLE]!!.fontSizeSp, 0.01f)
+
+        // 3. One-tap restore brings everything back identically
+        val restored = TvReceiverManager.restoreActiveProfile()
+        assertNotNull(restored)
+        assertEquals(TvThemePreset.GTA_VI, TvReceiverManager.themePreset.value)
+        val sub = TvReceiverManager.groupConfigs.value[TvGroupType.SUBTITLE]!!
+        assertEquals(0.08f, sub.xPercent, 0.001f)
+        assertEquals(0.79f, sub.yPercent, 0.001f)
+        assertEquals(0.84f, sub.widthPercent, 0.001f)
+        assertEquals(0.16f, sub.heightPercent, 0.001f)
+        assertEquals(34f, sub.fontSizeSp, 0.01f)
+        assertEquals(0.55f, sub.bgOpacity, 0.01f)
+        assertFalse(sub.hasBorder)
+
+        // 4. Reload from preferences confirms durability
+        assertTrue(store.loadGameProfiles().any { it.id == saved.id && it.name == "GTA V تست من" })
+    }
+
+    @Test
+    fun `tv game profiles HTTP endpoints support list, save, apply, delete and protect built-in profiles`() {
+        val listRes = TvHttpServer.routeRequest("GET", "/profiles", "")
+        assertEquals(200, listRes.statusCode)
+        val listJson = JSONObject(listRes.bodyJson)
+        assertTrue(listJson.getBoolean("ok"))
+        assertTrue(listJson.getJSONArray("profiles").length() >= 6)
+
+        val saveRes = TvHttpServer.routeRequest(
+            "POST",
+            "/profiles/save",
+            """{"name":"Cyberpunk 2077","note":"HTTP saved"}"""
+        )
+        assertEquals(200, saveRes.statusCode)
+        val createdId = JSONObject(saveRes.bodyJson).getJSONObject("profile").getString("id")
+
+        // Apply built-in GTA V profile then switch back to Cyberpunk 2077
+        val applyBuiltIn = TvHttpServer.routeRequest("POST", "/profiles/apply", """{"id":"builtin_gtav"}""")
+        assertEquals(200, applyBuiltIn.statusCode)
+        assertEquals("builtin_gtav", TvReceiverManager.activeProfileId.value)
+
+        val pingJson = JSONObject(TvHttpServer.routeRequest("GET", "/ping", "").bodyJson)
+        assertEquals("builtin_gtav", pingJson.getString("activeProfileId"))
+        assertEquals("GTA V", pingJson.getString("activeProfileName"))
+
+        // Built-in profile cannot be deleted
+        val delBuiltIn = TvHttpServer.routeRequest("POST", "/profiles/delete", """{"id":"builtin_gtav"}""")
+        assertEquals(400, delBuiltIn.statusCode)
+
+        // Custom profile can be renamed and deleted
+        assertTrue(TvReceiverManager.renameProfile(createdId, "Cyberpunk DLC"))
+        assertTrue(TvReceiverManager.gameProfiles.value.any { it.id == createdId && it.name == "Cyberpunk DLC" })
+
+        val delCustom = TvHttpServer.routeRequest("POST", "/profiles/delete", """{"id":"$createdId"}""")
+        assertEquals(200, delCustom.statusCode)
+        assertFalse(TvReceiverManager.gameProfiles.value.any { it.id == createdId })
+    }
+
+    @Test
+    fun `tv speaker formatter uses zero-alloc fast path for plain text and highlights speakers`() {
+        val plain = "سلام خوبی رفیق بریم سراغ ماموریت بعدی"
+        val formattedPlain = TvSpeakerFormatter.format(plain, 0xFFFFFFFF.toInt())
+        assertTrue(formattedPlain === plain)
+
+        val dialogue = "آرتور: وقت نداریم، همین الان خارج می‌شویم!"
+        val formattedDialogue = TvSpeakerFormatter.format(dialogue, 0xFFFFFFFF.toInt())
+        assertTrue(formattedDialogue is android.text.Spanned)
+        assertTrue(formattedDialogue.toString().contains("آرتور:"))
     }
 }

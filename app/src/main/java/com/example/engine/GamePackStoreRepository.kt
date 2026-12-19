@@ -322,6 +322,7 @@ object GamePackStoreRepository {
         val cleanSrc = sourceEn.trim()
         val cleanFa = translatedFa.trim()
         if (cleanSrc.length < 3 || cleanFa.length < 2) return false
+        if (SubtitleScriptEngine.isDisallowedForAutoLearn(cleanSrc, cleanFa)) return false
 
         return runCatching {
             val existingRaw = GameSubtitlePackRepository.readPackRawFile(baseFilesDir, packId, AUTO_LEARNED_REL_PATH)

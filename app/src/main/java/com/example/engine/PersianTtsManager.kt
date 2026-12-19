@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -542,18 +543,22 @@ class PersianTtsManager(
     }
 
     fun dismissTtsError() {
-        _runtimeState.value = _runtimeState.value.copy(
-            lastErrorFa = "",
-            lastNoticeIsFallback = false
-        )
+        _runtimeState.update {
+            it.copy(
+                lastErrorFa = "",
+                lastNoticeIsFallback = false
+            )
+        }
     }
 
     private fun publishUiNotice(messageFa: String, isFallbackInfo: Boolean) {
-        _runtimeState.value = _runtimeState.value.copy(
-            lastErrorFa = messageFa,
-            lastNoticeIsFallback = isFallbackInfo,
-            lastNoticeId = noticeCounter.incrementAndGet()
-        )
+        _runtimeState.update {
+            it.copy(
+                lastErrorFa = messageFa,
+                lastNoticeIsFallback = isFallbackInfo,
+                lastNoticeId = noticeCounter.incrementAndGet()
+            )
+        }
     }
 
     fun warmUp(gender: VoiceGender, mode: TtsEngineMode = TtsEngineMode.OFFLINE_LOCAL) {
@@ -1203,7 +1208,7 @@ class PersianTtsManager(
             publishUiNotice(messageFa = errMsg, isFallbackInfo = false)
             TtsPlaybackResult.Failed(errMsg)
         } finally {
-            _runtimeState.value = _runtimeState.value.copy(isSynthesizing = false)
+            _runtimeState.update { it.copy(isSynthesizing = false) }
         }
     }
 
@@ -1550,13 +1555,15 @@ class PersianTtsManager(
         items.forEach { playbackQueue.addLast(it) }
         val totalQueued = playbackQueue.size
         pendingQueueCount.set(totalQueued)
-        _runtimeState.value = _runtimeState.value.copy(
-            activeLocaleTag = localeTag,
-            activeLanguageTitleFa = languageTitleFa,
-            activeSpeakerName = speakerName,
-            queuedCount = totalQueued,
-            lastErrorFa = ""
-        )
+        _runtimeState.update {
+            it.copy(
+                activeLocaleTag = localeTag,
+                activeLanguageTitleFa = languageTitleFa,
+                activeSpeakerName = speakerName,
+                queuedCount = totalQueued,
+                lastErrorFa = ""
+            )
+        }
         if (queueWorkerJob == null || queueWorkerJob?.isActive != true) {
             queueWorkerJob = playbackScope.launch {
                 drainPlaybackQueue()
@@ -1574,13 +1581,15 @@ class PersianTtsManager(
             } ?: break
 
             val remaining = pendingQueueCount.get()
-            _runtimeState.value = _runtimeState.value.copy(
-                isSpeaking = true,
-                queuedCount = remaining,
-                lastUtteranceId = next.id,
-                activeLocaleTag = next.localeTag,
-                activeSpeakerName = next.speakerName
-            )
+            _runtimeState.update {
+                it.copy(
+                    isSpeaking = true,
+                    queuedCount = remaining,
+                    lastUtteranceId = next.id,
+                    activeLocaleTag = next.localeTag,
+                    activeSpeakerName = next.speakerName
+                )
+            }
 
             try {
                 when (next) {
@@ -1600,9 +1609,9 @@ class PersianTtsManager(
                         }?.copy(enhancedText = next.fallbackProsody.enhancedText)
                             ?: next.fallbackProsody
                         if (effectiveProsody.sourceTag == "online_feel") {
-                            _runtimeState.value = _runtimeState.value.copy(
-                                lastProsodyMoodFa = "${effectiveProsody.mood.titleFa} • حس آنلاین"
-                            )
+                            _runtimeState.update {
+                                it.copy(lastProsodyMoodFa = "${effectiveProsody.mood.titleFa} • حس آنلاین")
+                            }
                         }
                         val localRes = try {
                             localBackend.speak(
@@ -1646,10 +1655,12 @@ class PersianTtsManager(
             pendingQueueCount.set(playbackQueue.size)
             playbackQueue.size
         }
-        _runtimeState.value = _runtimeState.value.copy(
-            isSpeaking = false,
-            queuedCount = left
-        )
+        _runtimeState.update {
+            it.copy(
+                isSpeaking = false,
+                queuedCount = left
+            )
+        }
     }
 
     fun stopPlayback() {

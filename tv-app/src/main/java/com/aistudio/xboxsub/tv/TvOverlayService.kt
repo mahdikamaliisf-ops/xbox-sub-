@@ -20,12 +20,8 @@ import android.os.IBinder
 import android.os.Process
 import android.provider.Settings
 import android.text.Layout
-import android.text.SpannableStringBuilder
-import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -60,25 +56,15 @@ class TvOverlayService : Service() {
         private const val CHANNEL_ID = "tv_overlay_channel"
         private const val NOTIFICATION_ID = 3088
 
-        private val TV_SPEAKER_REGEX = Regex("^([\\u0600-\\u06FFa-zA-Z0-9\\u200c\\s]{2,22})([:：])\\s*(.+)$")
-        private val TV_CHOICE_PREFIX_REGEX = Regex("^((?:[1-9]|[\\u06F1-\\u06F9])\\s*[.)\\-]|\\[?[A-D]\\]?\\s*[.)\\-])\\s*(.+)$")
-        private val TV_SPEAKER_COLORS = mapOf(
-            "مایکل" to 0xFF38BDF8L, "فرانکلین" to 0xFF22C55EL, "ترور" to 0xFFFF6D00L,
-            "لستر" to 0xFFC084FCL, "لامار" to 0xFFFACC15L, "نیکو" to 0xFF38BDF8L,
-            "رومن" to 0xFFFACC15L, "آرتور" to 0xFFFFB300L, "داچ" to 0xFFEF4444L,
-            "جان" to 0xFF38BDF8L, "سیدی" to 0xFFF472B6L, "هوزیا" to 0xFFA3E635L,
-            "مایکا" to 0xFFFF6D00L, "لارا" to 0xFF38BDF8L, "راث" to 0xFFFFB300L,
-            "جونا" to 0xFF22C55EL, "جیکوب" to 0xFFFFB300L, "کنستانتین" to 0xFFEF4444L,
-            "اونوراتو" to 0xFFFFB300L, "ایتن" to 0xFF38BDF8L, "میا" to 0xFFF472B6L,
-            "جک" to 0xFFEF4444L, "مارگریت" to 0xFFFFB300L, "لوکاس" to 0xFFA3E635L,
-            "زویی" to 0xFF2DD4BFL, "اولین" to 0xFFC084FCL, "کریس" to 0xFF22C55EL,
-            "دوک" to 0xFFFFB300L, "دیمیترسکو" to 0xFFEF4444L, "هایزنبرگ" to 0xFFFF6D00L,
-            "میراندا" to 0xFFC084FCL, "کریتوس" to 0xFFEF4444L, "گرالت" to 0xFFFACC15L
-        )
-        private val TV_FALLBACK_SPEAKER_COLORS = listOf(
-            0xFF38BDF8L, 0xFFFFB300L, 0xFF22C55EL, 0xFFF472B6L, 0xFFC084FCL, 0xFFFF6D00L, 0xFF2DD4BFL
-        )
+        private val AUTO_FIT_PAINT_LOCAL = object : ThreadLocal<TextPaint>() {
+            override fun initialValue(): TextPaint = TextPaint().apply {
+                isAntiAlias = true
+            }
+        }
 
+        /**
+         * O(log N) binary-search auto-fit font sizing using a thread-local cached TextPaint.
+         */
         fun computeAutoFitFontSizeSp(
             text: String,
             maxFontSizeSp: Float,
@@ -92,13 +78,11 @@ class TvOverlayService : Service() {
             if (text.isBlank() || innerWidthPx <= 0 || innerMaxHeightPx <= 0 || scaledDensity <= 0f) {
                 return upper
             }
-            val paint = TextPaint().apply {
+            val paint = (AUTO_FIT_PAINT_LOCAL.get() ?: TextPaint().apply { isAntiAlias = true }).apply {
                 this.typeface = typeface
-                isAntiAlias = true
             }
-            var candidate = upper
-            while (candidate >= minFontSizeSp) {
-                val pxSize = candidate * scaledDensity
+            fun fits(candidateSp: Float): Boolean {
+                val pxSize = candidateSp * scaledDensity
                 paint.textSize = pxSize
                 val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, innerWidthPx)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
@@ -110,12 +94,24 @@ class TvOverlayService : Service() {
                     kotlin.math.ceil(estWidth / innerWidthPx.toFloat()).toInt().coerceAtLeast(1)
                 )
                 val effectiveHeight = maxOf(layout.height.toFloat(), estLines * pxSize * 1.15f)
-                if (effectiveHeight <= innerMaxHeightPx) {
-                    return candidate
-                }
-                candidate -= 1.5f
+                return effectiveHeight <= innerMaxHeightPx
             }
-            return minFontSizeSp
+            if (fits(upper)) return upper
+            if (!fits(minFontSizeSp)) return minFontSizeSp
+
+            var lo = minFontSizeSp
+            var hi = upper
+            var best = minFontSizeSp
+            repeat(7) {
+                val mid = (lo + hi) * 0.5f
+                if (fits(mid)) {
+                    best = mid
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            return best
         }
 
         private const val TAG = "TvOverlayService"
@@ -285,8 +281,10 @@ class TvOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var rootOverlayContainer: FrameLayout? = null
     private val groupTextViews = mutableMapOf<TvGroupType, TextView>()
+    private val groupBackgrounds = mutableMapOf<TvGroupType, GradientDrawable>()
     private val renderCache = TvSubtitleRenderCache()
     private val cachedTypefaces = mutableMapOf<TvFontChoice, Typeface>()
+    private var cachedPrefsStore: TvPreferencesStore? = null
     private var wakeLockManager: TvWakeLockManager? = null
     private var foregroundStarted = false
     @Volatile
@@ -312,14 +310,18 @@ class TvOverlayService : Service() {
         startServerAndOverlayHealthWatcher()
     }
 
+    private fun prefs(): TvPreferencesStore =
+        cachedPrefsStore ?: TvPreferencesStore(applicationContext).also { cachedPrefsStore = it }
+
     private fun isUserAutoOverlayAllowed(): Boolean =
-        runCatching { TvPreferencesStore(applicationContext).isAutoOverlayEnabled() }.getOrDefault(true)
+        runCatching { prefs().isAutoOverlayEnabled() }.getOrDefault(true)
 
     private fun startServerAndOverlayHealthWatcher() {
         if (healthWatcherJob?.isActive == true) return
         healthWatcherJob = serviceScope.launch {
             while (true) {
-                kotlinx.coroutines.delay(3_000L)
+                val healthy = TvHttpServer.isRunning() && rootOverlayContainer != null && wakeLockManager?.isHeld() == true
+                kotlinx.coroutines.delay(if (healthy) 12_000L else 3_500L)
                 if (userRequestedStop) break
                 // Keep HTTP server alive if Wi-Fi/socket restarted in background
                 if (!TvHttpServer.isRunning()) {
@@ -643,23 +645,25 @@ class TvOverlayService : Service() {
                     }
 
                     if (decision.styleChanged) {
-                        val lp = (tv.layoutParams as? FrameLayout.LayoutParams)
-                            ?: FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.WRAP_CONTENT,
-                                FrameLayout.LayoutParams.WRAP_CONTENT
-                            )
-                        lp.width = boxWidthPx
-                        lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
-                        lp.gravity = Gravity.TOP or Gravity.LEFT
-                        lp.leftMargin = leftMarginPx
-                        lp.topMargin = topMarginPx
-                        tv.layoutParams = lp
+                        if (decision.geometryChanged || tv.layoutParams == null) {
+                            val lp = (tv.layoutParams as? FrameLayout.LayoutParams)
+                                ?: FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                                    FrameLayout.LayoutParams.WRAP_CONTENT
+                                )
+                            lp.width = boxWidthPx
+                            lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
+                            lp.gravity = Gravity.TOP or Gravity.LEFT
+                            lp.leftMargin = leftMarginPx
+                            lp.topMargin = topMarginPx
+                            tv.layoutParams = lp
+                            tv.minHeight = if (cfg.hasBorder) (maxBoxHeightPx * 0.55f).toInt() else 0
+                            tv.maxHeight = maxBoxHeightPx
+                            tv.setPadding(padPx, vPadPx, padPx, vPadPx)
+                        }
 
                         tv.setTextColor(cfg.textColorHex.toInt())
                         tv.typeface = typeface
-                        tv.minHeight = if (cfg.hasBorder) (maxBoxHeightPx * 0.55f).toInt() else 0
-                        tv.maxHeight = maxBoxHeightPx
-                        tv.setPadding(padPx, vPadPx, padPx, vPadPx)
 
                         if (cfg.hasShadow && cfg.shadowRadiusDp > 0f) {
                             val radiusPx = (cfg.shadowRadiusDp * density).coerceIn(0.5f, 24f)
@@ -676,19 +680,27 @@ class TvOverlayService : Service() {
                             Color.green(baseColor),
                             Color.blue(baseColor)
                         )
-                        val drawable = GradientDrawable().apply {
-                            setColor(bgWithAlpha)
-                            cornerRadius = 12f * density
-                            if (cfg.hasBorder && cfg.borderWidthDp > 0f) {
-                                setStroke((cfg.borderWidthDp * density).toInt().coerceAtLeast(1), cfg.borderColorHex.toInt())
-                            }
+                        val drawable = groupBackgrounds.getOrPut(group) {
+                            GradientDrawable().apply { cornerRadius = 12f * density }
                         }
-                        tv.background = drawable
+                        drawable.setColor(bgWithAlpha)
+                        drawable.cornerRadius = 12f * density
+                        if (cfg.hasBorder && cfg.borderWidthDp > 0f) {
+                            drawable.setStroke(
+                                (cfg.borderWidthDp * density).toInt().coerceAtLeast(1),
+                                cfg.borderColorHex.toInt()
+                            )
+                        } else {
+                            drawable.setStroke(0, Color.TRANSPARENT)
+                        }
+                        if (tv.background !== drawable) {
+                            tv.background = drawable
+                        }
                     }
 
                     if (decision.textChanged || decision.geometryChanged) {
                         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fittedSp)
-                        tv.text = formatTvSpeakerText(decision.text, cfg.textColorHex.toInt())
+                        tv.text = TvSpeakerFormatter.format(decision.text, cfg.textColorHex.toInt())
                     }
                     if (tv.visibility != View.VISIBLE) {
                         tv.visibility = View.VISIBLE
@@ -696,49 +708,6 @@ class TvOverlayService : Service() {
                 }
             }
         }
-    }
-
-    private fun formatTvSpeakerText(rawText: String, defaultColorInt: Int): CharSequence {
-        if (rawText.isBlank()) return ""
-        val lines = rawText.lines()
-        val ssb = SpannableStringBuilder()
-        lines.forEachIndexed { idx, rawLine ->
-            if (idx > 0) ssb.append('\n')
-            val line = rawLine.trim()
-            if (line.isEmpty()) return@forEachIndexed
-
-            val choiceMatch = TV_CHOICE_PREFIX_REGEX.matchEntire(line)
-            if (choiceMatch != null) {
-                val badge = "${choiceMatch.groupValues[1]} "
-                val start = ssb.length
-                ssb.append(badge)
-                ssb.setSpan(ForegroundColorSpan(0xFF00E5FF.toInt()), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                ssb.setSpan(StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                ssb.append(choiceMatch.groupValues[2])
-                return@forEachIndexed
-            }
-
-            val speakerMatch = TV_SPEAKER_REGEX.matchEntire(line)
-            if (speakerMatch != null) {
-                val speaker = speakerMatch.groupValues[1].trim()
-                val colon = speakerMatch.groupValues[2]
-                val body = speakerMatch.groupValues[3].trim()
-                if (speaker.length >= 2 && body.isNotEmpty() && !speaker.equals("http", true)) {
-                    val colorHex = TV_SPEAKER_COLORS[speaker]
-                        ?: TV_FALLBACK_SPEAKER_COLORS[kotlin.math.abs(speaker.hashCode()) % TV_FALLBACK_SPEAKER_COLORS.size]
-                    val start = ssb.length
-                    ssb.append("$speaker$colon ")
-                    ssb.setSpan(ForegroundColorSpan(colorHex.toInt()), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    ssb.setSpan(StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    val bodyStart = ssb.length
-                    ssb.append(body)
-                    ssb.setSpan(ForegroundColorSpan(defaultColorInt), bodyStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    return@forEachIndexed
-                }
-            }
-            ssb.append(line)
-        }
-        return ssb
     }
 
     private fun resolveTypeface(choice: TvFontChoice): Typeface {
@@ -760,6 +729,7 @@ class TvOverlayService : Service() {
             }
             rootOverlayContainer = null
             groupTextViews.clear()
+            groupBackgrounds.clear()
             renderCache.invalidateAll()
             cachedTypefaces.clear()
         } catch (_: Exception) {}

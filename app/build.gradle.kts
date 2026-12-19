@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.xboxsub.tgvq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "3.1.0"
+    versionCode = 10
+    versionName = "10.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -153,6 +153,11 @@ dependencies {
   "ksp"(libs.moshi.kotlin.codegen)
 }
 
+val tvAssetFile = layout.projectDirectory.file("src/main/assets/XboxSub-TV.apk")
+val forceRebuildTvApk = providers.gradleProperty("rebuildTvApk")
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
+
 val copyTvApkToAssets = tasks.register<Copy>("copyTvApkToAssets") {
   dependsOn(":tv-app:assembleDebug")
   from(rootProject.layout.projectDirectory.file("tv-app/build/outputs/apk/debug/tv-app-debug.apk"))
@@ -161,6 +166,8 @@ val copyTvApkToAssets = tasks.register<Copy>("copyTvApkToAssets") {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-  dependsOn(copyTvApkToAssets)
+  if (forceRebuildTvApk || !tvAssetFile.asFile.exists()) {
+    dependsOn(copyTvApkToAssets)
+  }
 }
 

@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
@@ -166,6 +167,7 @@ class MainActivity : ComponentActivity() {
 
 enum class TvTab(val titleFa: String, val icon: ImageVector) {
     LAYOUT_EDITOR("چیدمان ۴ گروه", Icons.Default.Tune),
+    PROFILES("پروفایل بازی", Icons.Default.Bookmark),
     OVERLAY_HDMI("اورلی HDMI", Icons.Default.Layers),
     WAKELOCK_NETWORK("شبکه و تم", Icons.Default.Wifi)
 }
@@ -184,14 +186,17 @@ fun TvAppRoot(
     }
     var selectedTab by remember { mutableStateOf(TvTab.LAYOUT_EDITOR) }
     var selectedGroup by remember { mutableStateOf(TvGroupType.SUBTITLE) }
-    var showSavedPopup by remember { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    val groupConfigs by TvReceiverManager.groupConfigs.collectAsState()
-    val connectionState by TvReceiverManager.connectionState.collectAsState()
-    val receivedCount by TvReceiverManager.receivedCount.collectAsState()
-    val themePreset by TvReceiverManager.themePreset.collectAsState()
+    fun showSavedToast(msg: String = "تغییرات ذخیره شد") {
+        toastMessage = msg
+        scope.launch {
+            delay(2000)
+            if (toastMessage == msg) toastMessage = null
+        }
+    }
+
     val isWakeLockActive by wakeLockManager.isWakeLockActive.collectAsState()
-    val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsState()
     val overlayStatusMessage by TvReceiverManager.overlayStatusMessage.collectAsState()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -249,18 +254,20 @@ fun TvAppRoot(
         return
     }
 
+    val bgBrush = remember(palette.accent, palette.secondary, palette.background) {
+        Brush.radialGradient(
+            colors = listOf(
+                palette.accent.copy(alpha = 0.14f),
+                palette.secondary.copy(alpha = 0.06f),
+                palette.background
+            )
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        palette.accent.copy(alpha = 0.16f),
-                        palette.secondary.copy(alpha = 0.08f),
-                        palette.background
-                    )
-                )
-            )
+            .background(bgBrush)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             // Responsive D-Pad Side NavigationRail for Android TV
@@ -309,27 +316,13 @@ fun TvAppRoot(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                TvStatusTopBar(
+                // Isolated StateFlow observer prevents incoming subtitle packets from recomposing the rail or editor
+                TvStatusTopBarHost(
                     tvIp = tvIpAddress,
-                    connectionState = connectionState,
-                    receivedCount = receivedCount,
                     isWakeLockActive = isWakeLockActive,
-                    isOverlayRunning = isOverlayRunning,
                     hasOverlayPermission = hasOverlayPermission,
-                    onToggleOverlayQuick = {
-                        if (isOverlayRunning) {
-                            prefsStore.setAutoOverlayEnabled(false)
-                            TvOverlayService.stopOverlay(context)
-                        } else {
-                            prefsStore.setAutoOverlayEnabled(true)
-                            hasOverlayPermission = TvOverlayService.canDrawOverlay(context)
-                            if (hasOverlayPermission) {
-                                TvOverlayService.startOverlay(context)
-                            } else {
-                                TvOverlayService.openOverlayPermissionSettings(context)
-                            }
-                        }
-                    },
+                    onRefreshPermission = { hasOverlayPermission = TvOverlayService.canDrawOverlay(context) },
+                    prefsStore = prefsStore,
                     onTrigger45sTest = { TvReceiverManager.post45SecondTest(selectedGroup) },
                     onOpenWizard = { showWizard = true }
                 )
@@ -341,36 +334,41 @@ fun TvAppRoot(
                 ) {
                     when (selectedTab) {
                         TvTab.LAYOUT_EDITOR -> {
+                            val groupConfigs by TvReceiverManager.groupConfigs.collectAsState()
+                            val profiles by TvReceiverManager.gameProfiles.collectAsState()
+                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsState()
+                            val activeProfileName = remember(profiles, activeProfileId) {
+                                profiles.firstOrNull { it.id == activeProfileId }?.name
+                            }
                             TvSubtitleLayoutEditor(
                                 groupConfigs = groupConfigs,
                                 selectedGroup = selectedGroup,
+                                activeProfileName = activeProfileName,
                                 onSelectGroup = { selectedGroup = it },
                                 onUpdateConfig = { grp, transform ->
-                                    TvReceiverManager.updateGroupConfig(grp, persist = true, transform = transform)
+                                    TvReceiverManager.updateGroupConfig(
+                                        grp,
+                                        persist = false,
+                                        debouncePersist = true,
+                                        transform = transform
+                                    )
                                 },
                                 onApplyPreset = { preset ->
                                     TvReceiverManager.applyLayoutPreset(preset)
-                                    showSavedPopup = true
-                                    scope.launch {
-                                        delay(2200)
-                                        showSavedPopup = false
-                                    }
+                                    showSavedToast("چیدمان ${preset.titleFa} اعمال شد")
                                 },
+                                onRestoreActiveProfile = {
+                                    val restored = TvReceiverManager.restoreActiveProfile()
+                                    if (restored != null) showSavedToast("پروفایل «${restored.name}» بازگردانی شد")
+                                },
+                                onOpenProfiles = { selectedTab = TvTab.PROFILES },
                                 onSaveChanges = {
                                     TvReceiverManager.saveAllConfigs()
-                                    showSavedPopup = true
-                                    scope.launch {
-                                        delay(2200)
-                                        showSavedPopup = false
-                                    }
+                                    showSavedToast("تغییرات ذخیره شد")
                                 },
                                 onResetGroup = { grp ->
                                     TvReceiverManager.resetGroup(grp)
-                                    showSavedPopup = true
-                                    scope.launch {
-                                        delay(1800)
-                                        showSavedPopup = false
-                                    }
+                                    showSavedToast("گروه ${grp.titleFa} بازنشانی شد")
                                 },
                                 onTriggerTest = { grp ->
                                     TvReceiverManager.post45SecondTest(grp)
@@ -378,7 +376,43 @@ fun TvAppRoot(
                             )
                         }
 
+                        TvTab.PROFILES -> {
+                            val profiles by TvReceiverManager.gameProfiles.collectAsState()
+                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsState()
+                            TvGameProfilesPanel(
+                                profiles = profiles,
+                                activeProfileId = activeProfileId,
+                                onApplyProfile = { id ->
+                                    val p = TvReceiverManager.applyProfile(id)
+                                    if (p != null) showSavedToast("پروفایل «${p.name}» اعمال شد")
+                                },
+                                onRestoreActiveProfile = {
+                                    val p = TvReceiverManager.restoreActiveProfile()
+                                    if (p != null) showSavedToast("پروفایل «${p.name}» بازگردانی شد")
+                                },
+                                onSaveNewProfile = { name, note ->
+                                    val p = TvReceiverManager.saveCurrentAsProfile(name, note)
+                                    if (p != null) showSavedToast("پروفایل «${p.name}» ذخیره شد")
+                                },
+                                onUpdateProfile = { id ->
+                                    val p = TvReceiverManager.updateProfileWithCurrentSettings(id)
+                                    if (p != null) showSavedToast("پروفایل «${p.name}» به‌روزرسانی شد")
+                                },
+                                onRenameProfile = { id, newName, newNote ->
+                                    if (TvReceiverManager.renameProfile(id, newName, newNote)) {
+                                        showSavedToast("نام پروفایل به «$newName» تغییر یافت")
+                                    }
+                                },
+                                onDeleteProfile = { id ->
+                                    if (TvReceiverManager.deleteProfile(id)) {
+                                        showSavedToast("پروفایل حذف شد")
+                                    }
+                                }
+                            )
+                        }
+
                         TvTab.OVERLAY_HDMI -> {
+                            val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsState()
                             TvOverlayPanel(
                                 hasOverlayPermission = hasOverlayPermission,
                                 isOverlayRunning = isOverlayRunning,
@@ -409,6 +443,9 @@ fun TvAppRoot(
                         }
 
                         TvTab.WAKELOCK_NETWORK -> {
+                            val connectionState by TvReceiverManager.connectionState.collectAsState()
+                            val receivedCount by TvReceiverManager.receivedCount.collectAsState()
+                            val themePreset by TvReceiverManager.themePreset.collectAsState()
                             TvWakeLockNetworkPanel(
                                 tvIp = tvIpAddress,
                                 port = TvHttpServer.boundPort,
@@ -434,7 +471,7 @@ fun TvAppRoot(
         }
 
         AnimatedVisibility(
-            visible = showSavedPopup,
+            visible = !toastMessage.isNullOrBlank(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 28.dp)
@@ -443,7 +480,7 @@ fun TvAppRoot(
                 color = palette.accent,
                 shape = MaterialTheme.shapes.small,
                 border = BorderStroke(2.dp, Color.White),
-                shadowElevation = 16.dp
+                shadowElevation = 12.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
@@ -452,7 +489,7 @@ fun TvAppRoot(
                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "تغییرات ذخیره شد",
+                        text = toastMessage.orEmpty(),
                         color = Color.Black,
                         fontWeight = FontWeight.Black,
                         fontSize = 14.sp
@@ -462,7 +499,7 @@ fun TvAppRoot(
         }
 
         AnimatedVisibility(
-            visible = !overlayStatusMessage.isNullOrBlank() && !showSavedPopup,
+            visible = !overlayStatusMessage.isNullOrBlank() && toastMessage.isNullOrBlank(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 32.dp, vertical = 22.dp)
@@ -471,7 +508,7 @@ fun TvAppRoot(
                 color = palette.surface,
                 shape = MaterialTheme.shapes.medium,
                 border = BorderStroke(1.5.dp, SubtitleYellow),
-                shadowElevation = 16.dp
+                shadowElevation = 12.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -494,6 +531,47 @@ fun TvAppRoot(
             }
         }
     }
+}
+
+@Composable
+private fun TvStatusTopBarHost(
+    tvIp: String,
+    isWakeLockActive: Boolean,
+    hasOverlayPermission: Boolean,
+    onRefreshPermission: () -> Unit,
+    prefsStore: TvPreferencesStore,
+    onTrigger45sTest: () -> Unit,
+    onOpenWizard: () -> Unit
+) {
+    val context = LocalContext.current
+    val connectionState by TvReceiverManager.connectionState.collectAsState()
+    val receivedCount by TvReceiverManager.receivedCount.collectAsState()
+    val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsState()
+
+    TvStatusTopBar(
+        tvIp = tvIp,
+        connectionState = connectionState,
+        receivedCount = receivedCount,
+        isWakeLockActive = isWakeLockActive,
+        isOverlayRunning = isOverlayRunning,
+        hasOverlayPermission = hasOverlayPermission,
+        onToggleOverlayQuick = {
+            if (isOverlayRunning) {
+                prefsStore.setAutoOverlayEnabled(false)
+                TvOverlayService.stopOverlay(context)
+            } else {
+                prefsStore.setAutoOverlayEnabled(true)
+                onRefreshPermission()
+                if (TvOverlayService.canDrawOverlay(context)) {
+                    TvOverlayService.startOverlay(context)
+                } else {
+                    TvOverlayService.openOverlayPermissionSettings(context)
+                }
+            }
+        },
+        onTrigger45sTest = onTrigger45sTest,
+        onOpenWizard = onOpenWizard
+    )
 }
 
 @Composable

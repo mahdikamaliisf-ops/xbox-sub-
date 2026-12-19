@@ -368,6 +368,23 @@ object OcrTextPipeline {
     }
 
     /**
+     * Always upscales subtitle crops 2x before soft anti-aliased stroke isolation
+     * (safely bounded at 1280x320 to protect memory) so thin letters (`m`, `d`, `t`, `i`)
+     * keep continuous soft gray edges instead of breaking apart under hard thresholding.
+     */
+    fun upscaleForStrokeIsolation(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= 0 || h <= 0) return source
+        val targetW = (w * 2).coerceAtMost(1280)
+        val targetH = (h * 2).coerceAtMost(320)
+        if (targetW <= w && targetH <= h) return source
+        return runCatching {
+            Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        }.getOrDefault(source)
+    }
+
+    /**
      * OCR Engine v3 Busy-Scene 2D Integral-Image Stroke Isolator:
      * Designed specifically for cluttered backgrounds (foliage in Tomb Raider/RDR2, city traffic & headlights
      * in GTA IV/V, dark fog & flashlights in Resident Evil 7/Village).
@@ -380,7 +397,7 @@ object OcrTextPipeline {
      *    wraps in a 16px pure-white quiet zone so ML Kit reads text right up against crop edges.
      */
     fun buildBusySceneStrokeBitmap(source: Bitmap): Bitmap? {
-        val scaled = prepareScaledSubtitleBitmap(source)
+        val scaled = upscaleForStrokeIsolation(source)
         val w = scaled.width
         val h = scaled.height
         if (w < 12 || h < 8) {
@@ -493,11 +510,13 @@ object OcrTextPipeline {
                 if (mask[idx]) {
                     val hasNeighbor = mask[idx - 1] || mask[idx + 1] || mask[idx - w] || mask[idx + w]
                     if (hasNeighbor) {
-                        outPixels[outRowOff + x] = 0xFF000000.toInt()
+                        // Soft anti-aliased core stroke in 0..55 (darker for brighter glyph pixels)
+                        val yVal = luma[idx]
+                        val coreGray = ((255 - yVal).coerceIn(0, 103) * 55 / 103).coerceIn(0, 55)
+                        outPixels[outRowOff + x] = (0xFF shl 24) or (coreGray shl 16) or (coreGray shl 8) or coreGray
                         renderedPixels++
-                        if (!mask[idx + 1] && luma[idx + 1] >= 154) {
-                            outPixels[outRowOff + x + 1] = 0xFF202020.toInt()
-                        }
+                        // Soft anti-aliased halo edge in 80..210 on 255 white background
+                        renderSoftHaloNeighbors(idx, x, y, w, h, pad, outW, mask, luma, outPixels)
                     }
                 }
             }
@@ -509,12 +528,43 @@ object OcrTextPipeline {
         }
     }
 
+    private fun renderSoftHaloNeighbors(
+        idx: Int,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        pad: Int,
+        outW: Int,
+        mask: BooleanArray,
+        luma: IntArray,
+        outPixels: IntArray
+    ) {
+        val offsets = intArrayOf(-1, 1, -w, w)
+        val dx = intArrayOf(-1, 1, 0, 0)
+        val dy = intArrayOf(0, 0, -1, 1)
+        for (k in 0..3) {
+            val nIdx = idx + offsets[k]
+            if (mask[nIdx]) continue
+            val ny = luma[nIdx]
+            if (ny < 95) continue
+            // Map neighbor luminance (240..95) smoothly to halo gray (80..210)
+            val ratio = ((240 - ny).coerceIn(0, 145)) / 145f
+            val haloGray = (80 + (ratio * 130f).toInt()).coerceIn(80, 210)
+            val outPos = (y + dy[k] + pad) * outW + (x + dx[k] + pad)
+            val existingGray = outPixels[outPos] and 0xFF
+            if (haloGray < existingGray) {
+                outPixels[outPos] = (0xFF shl 24) or (haloGray shl 16) or (haloGray shl 8) or haloGray
+            }
+        }
+    }
+
     /**
      * Specialized high-speed preprocessor for borderless white / off-white / light-yellow game subtitles
      * (e.g., GTA V white dialogue over bright sky, asphalt, or headlights without a dark outline).
      */
     fun buildWhiteSubtitleEnhancedBitmap(source: Bitmap): Bitmap? {
-        val scaled = prepareScaledSubtitleBitmap(source)
+        val scaled = upscaleForStrokeIsolation(source)
         val w = scaled.width
         val h = scaled.height
         if (w < 12 || h < 8) {
@@ -594,10 +644,10 @@ object OcrTextPipeline {
                 if (mask[idx]) {
                     val hasNeighbor = mask[idx - 1] || mask[idx + 1] || mask[idx - w] || mask[idx + w]
                     if (hasNeighbor) {
-                        outPixels[outRowOff + x] = 0xFF000000.toInt()
-                        if (!mask[idx + 1] && luma[idx + 1] >= 158) {
-                            outPixels[outRowOff + x + 1] = 0xFF1A1A1A.toInt()
-                        }
+                        val yVal = luma[idx]
+                        val coreGray = ((255 - yVal).coerceIn(0, 95) * 55 / 95).coerceIn(0, 55)
+                        outPixels[outRowOff + x] = (0xFF shl 24) or (coreGray shl 16) or (coreGray shl 8) or coreGray
+                        renderSoftHaloNeighbors(idx, x, y, w, h, pad, outW, mask, luma, outPixels)
                     }
                 }
             }
@@ -714,8 +764,11 @@ object OcrTextPipeline {
         }
 
         val primaryScore = scoreOcrCandidate(primaryText)
-        // Skip extra passes ONLY when primary read is already strong & scene isn't heavily cluttered
-        if (!whiteSubtitleBoost || (primaryText != null && primaryText.length >= 24 && !signal.isBusyBackground)) {
+        val primarySuspiciousRatio = suspiciousTokenRatio(primaryText)
+        val needsHeavyFallback = primaryText.isNullOrBlank() || primarySuspiciousRatio >= HEAVY_FALLBACK_SUSPICIOUS_RATIO
+        // Selective heavy-OCR fallback: only run heavier stroke isolation passes when primary OCR is empty
+        // OR >= 35% of its tokens are suspicious/broken.
+        if (!whiteSubtitleBoost || !needsHeavyFallback) {
             return primaryText
         }
 
@@ -974,8 +1027,25 @@ object OcrTextPipeline {
             if (multiLetterWords.isEmpty()) return null
             if (words.size >= 3 && multiLetterWords.size * 2 < words.size) return null
             if (words.size == 1) {
-                val pure = words[0].lowercase().filter { it in 'a'..'z' }
+                val rawTok = words[0].trim()
+                val pure = rawTok.lowercase().filter { it in 'a'..'z' }
+                val hasTerminalPunct = rawTok.endsWith('.') || rawTok.endsWith('!') ||
+                    rawTok.endsWith('?') || rawTok.endsWith('…')
+                val isAllLowercase = pure.isNotEmpty() && rawTok.filter { it in 'A'..'Z' || it in 'a'..'z' }.all { it in 'a'..'z' }
                 if (pure.length < 2 || (pure.length == 2 && pure !in KNOWN_SHORT_DIALOGUE_WORDS) || pure in IGNORED_HUD_ACRONYMS) {
+                    return null
+                }
+                // Reject single-token lowercase background/asphalt gibberish <= 8 chars without terminal punctuation
+                // while preserving real dialogue cues like "Whoa.", "Franklin!", "Hello", or "OK".
+                if (isAllLowercase && pure.length <= 8 && !hasTerminalPunct) {
+                    return null
+                }
+            }
+            // Reject multi-word frames where >= 25% of tokens are vowelless/broken OCR artifacts
+            // (validCount * 4 <= words.size * 3).
+            if (words.size >= 2) {
+                val validCount = words.count { !isSuspiciousOcrToken(it) }
+                if (validCount * 4 <= words.size * 3) {
                     return null
                 }
             }
@@ -990,6 +1060,102 @@ object OcrTextPipeline {
         }
 
         return cleaned
+    }
+
+    private const val HEAVY_FALLBACK_SUSPICIOUS_RATIO = 0.35f
+    private val BROKEN_HYPHEN_ARTIFACT_REGEX = Regex("(?:\\w*\\d\\w*-\\w+|\\w+-\\d\\w*|[A-Za-z0-9]{2,}-$)")
+
+    /**
+     * Returns true when [text] contains broken-hyphen OCR artifacts such as `3r-rup` or trailing `-`.
+     */
+    fun hasBrokenHyphenArtifact(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        return text.trim().split(Regex("\\s+")).any { tok ->
+            val cleaned = tok.trimStart('"', '\'', '(', '[').trimEnd('"', '\'', ')', ']', '.', ',', '!', '?')
+            cleaned.endsWith('-') || BROKEN_HYPHEN_ARTIFACT_REGEX.containsMatchIn(cleaned)
+        }
+    }
+
+    /**
+     * Identifies suspicious/broken OCR tokens:
+     * - letter+digit mixes (e.g. `3r-rup`, `h0me`, `t3st`)
+     * - internal punctuation (excluding simple apostrophe contractions or clean word-word hyphens)
+     * - mid-word case switches (lowercase -> uppercase mid-token, e.g. `haT`, `foO`)
+     * - vowelless >= 4-char tokens (e.g. `xkqz`, `bght`)
+     * - trailing `-`
+     */
+    fun isSuspiciousOcrToken(rawToken: String): Boolean {
+        val trimmed = rawToken.trim().trimStart('"', '\'', '(', '[', '«', '“')
+            .trimEnd('"', '\'', ')', ']', '»', '”', '.', ',', '!', '?', '…', ':', ';')
+        if (trimmed.isEmpty()) return false
+        if (trimmed.endsWith('-')) return true
+
+        var hasLetter = false
+        var hasDigit = false
+        var sawLowercase = false
+        var hasMidWordCaseSwitch = false
+        var hasInternalBadPunct = false
+        var lettersOnlyCount = 0
+        var hasVowel = false
+
+        for (i in trimmed.indices) {
+            val ch = trimmed[i]
+            when {
+                ch in 'a'..'z' -> {
+                    hasLetter = true
+                    sawLowercase = true
+                    lettersOnlyCount++
+                    if (ch in "aeiouy") hasVowel = true
+                }
+                ch in 'A'..'Z' -> {
+                    hasLetter = true
+                    lettersOnlyCount++
+                    if (sawLowercase) hasMidWordCaseSwitch = true
+                    if (ch in "AEIOUY") hasVowel = true
+                }
+                ch in '0'..'9' -> {
+                    hasDigit = true
+                }
+                ch == '\'' || ch == '’' -> {
+                    // Allow normal apostrophe contractions like don't, I'm, we're
+                    if (i == 0 || i == trimmed.lastIndex) hasInternalBadPunct = true
+                }
+                ch == '-' -> {
+                    // Internal hyphen allowed only between pure letter segments
+                    if (i == 0 || i == trimmed.lastIndex) hasInternalBadPunct = true
+                }
+                else -> {
+                    if (i > 0 && i < trimmed.lastIndex) hasInternalBadPunct = true
+                }
+            }
+        }
+
+        if (hasLetter && hasDigit) return true
+        if (hasInternalBadPunct) return true
+        if (hasMidWordCaseSwitch) return true
+        if (hasLetter && !hasDigit && lettersOnlyCount >= 4 && !hasVowel) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Returns the fraction of whitespace-separated tokens in [text] flagged by [isSuspiciousOcrToken].
+     */
+    fun suspiciousTokenRatio(text: String?): Float {
+        if (text.isNullOrBlank()) return 1f
+        val tokens = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return 1f
+        val suspicious = tokens.count { isSuspiciousOcrToken(it) }
+        return suspicious.toFloat() / tokens.size.toFloat()
+    }
+
+    /**
+     * Returns true if any token in [text] looks like a broken/corrupted OCR artifact.
+     */
+    fun hasSuspiciousOcrTokens(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        return text.trim().split(Regex("\\s+")).any { it.isNotBlank() && isSuspiciousOcrToken(it) }
     }
 
     private val KNOWN_SHORT_DIALOGUE_WORDS = setOf("ok", "no", "go", "hi", "up", "in", "on", "me")

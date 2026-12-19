@@ -59,7 +59,10 @@ data class SubtitleScriptCue(
 
 data class SubtitleScriptMatch(
     val cue: SubtitleScriptCue,
-    val confidence: Float
+    val confidence: Float,
+    val isInstantPackVerified: Boolean = false,
+    val matchedRule: BilingualMatchRule = BilingualMatchRule.EXACT_NORMALIZED,
+    val matchLatencyUs: Long = 0L
 )
 
 data class SubtitleScriptUiState(
@@ -85,6 +88,10 @@ data class SubtitleScriptUiState(
     val isTimelineLocked: Boolean = false,
     val syncConfidencePercent: Int = 0,
     val autoLearnedCount: Int = 0,
+    val lastMatchedRuleNumber: Int = 0,
+    val lastMatchedRuleTitleFa: String = "",
+    val lastMatchLatencyUs: Long = 0L,
+    val smartRuleHits: Map<Int, Int> = emptyMap(),
     val activePreviewText: String = "",
     val statusMessageFa: String = "هیچ بسته یا فایل زیرنویس آماده‌ای بارگذاری نشده است."
 )
@@ -110,11 +117,19 @@ class SubtitleScriptEngine(
     private val _activeCues = MutableStateFlow<List<SubtitleScriptCue>>(emptyList())
     val activeCues: StateFlow<List<SubtitleScriptCue>> = _activeCues.asStateFlow()
 
+    private val smartMatcher = SmartBilingualMatcher()
+
     @Volatile
     private var cues: List<SubtitleScriptCue> = emptyList()
 
     @Volatile
     private var exactSourceIndex: MutableMap<String, MutableList<Int>> = HashMap()
+
+    @Volatile
+    private var prefix2Index: MutableMap<String, IntArray> = HashMap()
+
+    @Volatile
+    private var prefix3Index: MutableMap<String, IntArray> = HashMap()
 
     @Volatile
     private var invertedTokenIndex: MutableMap<String, IntArray> = HashMap()
@@ -124,6 +139,9 @@ class SubtitleScriptEngine(
 
     @Volatile
     private var lastMatchedIndex: Int = -1
+
+    @Volatile
+    private var predictedNextIndices: IntArray = IntArray(0)
 
     @Volatile
     private var lastVisualActivityMs: Long = System.currentTimeMillis()
@@ -249,6 +267,10 @@ class SubtitleScriptEngine(
         deleted
     }
 
+    suspend fun activateLoadedPackAsync(loaded: LoadedGameSubtitlePack) = withContext(Dispatchers.Default) {
+        activateLoadedPack(loaded)
+    }
+
     fun activateLoadedPack(loaded: LoadedGameSubtitlePack) {
         val summary = loaded.summary
         val fmt = if (summary.totalFiles > 1 ||
@@ -343,7 +365,9 @@ class SubtitleScriptEngine(
 
     private fun rebuildFastLookupIndexes(list: List<SubtitleScriptCue>) {
         val exact = HashMap<String, MutableList<Int>>(list.size)
-        val invertedLists = HashMap<String, MutableList<Int>>(list.size * 2)
+        val p2Lists = HashMap<String, MutableList<Int>>(min(list.size, 65_536))
+        val p3Lists = HashMap<String, MutableList<Int>>(min(list.size, 65_536))
+        val invertedLists = HashMap<String, MutableList<Int>>(min(list.size * 2, 131_072))
         val timedList = ArrayList<Int>(list.size / 2)
         list.forEachIndexed { idx, cue ->
             if (cue.startMs >= 0L && cue.translatedText.isNotEmpty()) {
@@ -351,18 +375,34 @@ class SubtitleScriptEngine(
             }
             if (cue.normalizedSource.isEmpty() || cue.translatedText.isEmpty()) return@forEachIndexed
             exact.getOrPut(cue.normalizedSource) { mutableListOf() }.add(idx)
+
+            val head2 = extractHeadPrefix(cue.normalizedSource, 2)
+            if (head2.isNotEmpty()) {
+                val bucket = p2Lists.getOrPut(head2) { mutableListOf() }
+                if (bucket.size < MAX_PREFIX_POSTINGS) bucket.add(idx)
+            }
+            val head3 = extractHeadPrefix(cue.normalizedSource, 3)
+            if (head3.isNotEmpty()) {
+                val bucket = p3Lists.getOrPut(head3) { mutableListOf() }
+                if (bucket.size < MAX_PREFIX_POSTINGS) bucket.add(idx)
+            }
+
             for (token in cue.sourceTokens) {
-                if (token.length < 2) continue
+                if (token.length < 2 || token in STOP_WORDS) continue
                 val bucket = invertedLists.getOrPut(token) { mutableListOf() }
-                if (bucket.size < 2500) {
+                if (bucket.size < MAX_TOKEN_POSTINGS) {
                     bucket.add(idx)
                 }
             }
         }
         timedList.sortBy { list[it].startMs }
         exactSourceIndex = exact
+        prefix2Index = p2Lists.mapValuesTo(HashMap(p2Lists.size)) { it.value.toIntArray() }
+        prefix3Index = p3Lists.mapValuesTo(HashMap(p3Lists.size)) { it.value.toIntArray() }
         invertedTokenIndex = invertedLists.mapValuesTo(HashMap(invertedLists.size)) { it.value.toIntArray() }
         timedCueIndices = timedList.toIntArray()
+        predictedNextIndices = IntArray(0)
+        smartMatcher.clearRuntimeCaches()
         synchronized(syncAnchorLock) {
             recentAnchorOriginsMs.clear()
             lockedTimelineOriginMs = -1L
@@ -373,12 +413,14 @@ class SubtitleScriptEngine(
     /**
      * Live O(1) runtime cue injection used by Auto-Learning Per-Game Cache so every newly live-translated
      * line becomes an instant 0ms offline pack hit immediately without reloading the pack.
+     * Blocks `GIST_*` heuristics and OCR sources containing suspicious/broken artifacts.
      */
     fun appendAutoLearnedCue(
         sourceText: String,
         translatedText: String,
         groupHint: ZoneGroup
     ): SubtitleScriptCue? {
+        if (isDisallowedForAutoLearn(sourceText, translatedText)) return null
         val norm = normalizeForMatching(sourceText)
         if (norm.length < 3 || translatedText.isBlank()) return null
         if (exactSourceIndex[norm]?.any { idx -> cues.getOrNull(idx)?.groupHint == groupHint } == true) {
@@ -404,12 +446,34 @@ class SubtitleScriptEngine(
         _activeCues.value = nextList
         synchronized(syncAnchorLock) {
             exactSourceIndex.getOrPut(norm) { mutableListOf() }.add(newIndex)
+            val head2 = extractHeadPrefix(norm, 2)
+            if (head2.isNotEmpty()) {
+                val prev = prefix2Index[head2]
+                if (prev == null) {
+                    prefix2Index[head2] = intArrayOf(newIndex)
+                } else if (prev.size < MAX_PREFIX_POSTINGS) {
+                    val expanded = prev.copyOf(prev.size + 1)
+                    expanded[prev.size] = newIndex
+                    prefix2Index[head2] = expanded
+                }
+            }
+            val head3 = extractHeadPrefix(norm, 3)
+            if (head3.isNotEmpty()) {
+                val prev = prefix3Index[head3]
+                if (prev == null) {
+                    prefix3Index[head3] = intArrayOf(newIndex)
+                } else if (prev.size < MAX_PREFIX_POSTINGS) {
+                    val expanded = prev.copyOf(prev.size + 1)
+                    expanded[prev.size] = newIndex
+                    prefix3Index[head3] = expanded
+                }
+            }
             for (tok in tokens) {
-                if (tok.length < 2) continue
+                if (tok.length < 2 || tok in STOP_WORDS) continue
                 val prev = invertedTokenIndex[tok]
                 if (prev == null) {
                     invertedTokenIndex[tok] = intArrayOf(newIndex)
-                } else if (prev.size < 2500) {
+                } else if (prev.size < MAX_TOKEN_POSTINGS) {
                     val expanded = prev.copyOf(prev.size + 1)
                     expanded[prev.size] = newIndex
                     invertedTokenIndex[tok] = expanded
@@ -439,9 +503,13 @@ class SubtitleScriptEngine(
         cues = emptyList()
         _activeCues.value = emptyList()
         exactSourceIndex = HashMap()
+        prefix2Index = HashMap()
+        prefix3Index = HashMap()
         invertedTokenIndex = HashMap()
         timedCueIndices = IntArray(0)
         lastMatchedIndex = -1
+        predictedNextIndices = IntArray(0)
+        smartMatcher.clearRuntimeCaches()
         synchronized(syncAnchorLock) {
             recentAnchorOriginsMs.clear()
             lockedTimelineOriginMs = -1L
@@ -465,121 +533,51 @@ class SubtitleScriptEngine(
     }
 
     /**
-     * Matches recognized OCR source text against loaded game pack cues in <2ms using:
-     * 1. O(1) exact normalized HashMap lookup (preferring active [zoneGroupHint] and scene proximity)
-     * 2. Rolling scene window (±36 cues around last match)
-     * 3. Inverted token index candidate retrieval (scales cleanly to 30,000+ console lines!)
+     * Read-only fast probe (<0.2ms) for Zero-Wait Pack Verification (`isInstantPackVerified`).
+     * Never mutates `lastMatchedIndex` or stats.
+     */
+    fun peekInstantPackMatch(ocrText: String, zoneGroupHint: ZoneGroup? = null): Boolean {
+        val current = _state.value
+        if (!current.isLoaded || !current.isEnabled) return false
+        return smartMatcher.peekInstantMatch(
+            snapshot = cues,
+            predictedNextIndices = predictedNextIndices,
+            exactSourceIndex = exactSourceIndex,
+            ocrText = ocrText,
+            zoneGroupHint = zoneGroupHint
+        )
+    }
+
+    /**
+     * Matches recognized OCR English text against the loaded bilingual pack using the 10 explicit
+     * intelligent rules in [SmartBilingualMatcher] — zero live translator calls required.
      */
     fun matchOcrText(ocrText: String, zoneGroupHint: ZoneGroup? = null): SubtitleScriptMatch? {
         val current = _state.value
         if (!current.isLoaded || !current.isEnabled) return null
-        val snapshot = cues
-        if (snapshot.isEmpty()) return null
+        val result = smartMatcher.match(
+            snapshot = cues,
+            exactSourceIndex = exactSourceIndex,
+            prefix2Index = prefix2Index,
+            prefix3Index = prefix3Index,
+            invertedTokenIndex = invertedTokenIndex,
+            predictedNextIndices = predictedNextIndices,
+            anchorIndex = lastMatchedIndex,
+            isTimelineLocked = current.isTimelineLocked,
+            currentTimelineMs = current.playbackPositionMs,
+            ocrText = ocrText,
+            zoneGroupHint = zoneGroupHint
+        ) ?: return null
 
-        val normQuery = normalizeForMatching(ocrText)
-        if (normQuery.length < 3) return null
-        val queryTokens = tokenizeForIndex(normQuery)
-        if (queryTokens.isEmpty()) return null
-
-        val anchor = lastMatchedIndex
-
-        val currentTimelineMs = current.playbackPositionMs
-
-        // 1. O(1) Exact match lookup (instant <0.05ms) with temporal + zone proximity preference
-        val exactHits = exactSourceIndex[normQuery]
-        if (!exactHits.isNullOrEmpty()) {
-            val bestExactIdx = exactHits.minByOrNull { idx ->
-                val cue = snapshot[idx]
-                val groupPenalty = if (zoneGroupHint != null && cue.groupHint != zoneGroupHint) 100_000 else 0
-                val timePenalty = if (current.isTimelineLocked && cue.startMs >= 0L) {
-                    (abs(cue.startMs - currentTimelineMs) / 500L).toInt().coerceAtMost(50_000)
-                } else 0
-                val distPenalty = if (anchor >= 0) abs(idx - anchor) else idx
-                groupPenalty + timePenalty + distPenalty
-            }
-            if (bestExactIdx != null) {
-                val exactMatch = SubtitleScriptMatch(snapshot[bestExactIdx], 1.0f)
-                recordMatch(exactMatch)
-                return exactMatch
-            }
-        }
-
-        // 2. Check rolling scene window (-12..+40 cues around last match) for OCR typo tolerance
-        if (anchor >= 0) {
-            val winStart = (anchor - 12).coerceAtLeast(0)
-            val winEnd = (anchor + 40).coerceAtMost(snapshot.lastIndex)
-            val localBest = findBestCueInRange(
-                list = snapshot,
-                fromIdx = winStart,
-                toIdx = winEnd,
-                normQuery = normQuery,
-                queryTokens = queryTokens,
-                zoneGroupHint = zoneGroupHint,
-                currentTimelineMs = if (current.isTimelineLocked) currentTimelineMs else -1L
-            )
-            if (localBest != null && localBest.confidence >= 0.70f) {
-                recordMatch(localBest)
-                return localBest
-            }
-        }
-
-        // 3. Fast Inverted Token Index candidate retrieval (handles 100,000+ line console packs in <2ms)
-        val candidateCounts = HashMap<Int, Int>(64)
-        val sortedTokens = queryTokens.sortedBy { invertedTokenIndex[it]?.size ?: Int.MAX_VALUE }
-        for (tok in sortedTokens.take(6)) {
-            val postings = invertedTokenIndex[tok] ?: continue
-            for (cueIdx in postings) {
-                candidateCounts[cueIdx] = (candidateCounts[cueIdx] ?: 0) + 1
-            }
-        }
-
-        if (candidateCounts.isNotEmpty()) {
-            val topCandidates = candidateCounts.entries
-                .sortedByDescending { it.value }
-                .take(90)
-                .map { it.key }
-            var bestCue: SubtitleScriptCue? = null
-            var bestScore = 0f
-            for (idx in topCandidates) {
-                val cue = snapshot.getOrNull(idx) ?: continue
-                if (cue.normalizedSource.isEmpty() || cue.translatedText.isEmpty()) continue
-                var score = computeSimilarity(normQuery, queryTokens, cue.normalizedSource, cue.sourceTokens)
-                if (zoneGroupHint != null && cue.groupHint == zoneGroupHint) {
-                    score = (score + 0.03f).coerceAtMost(1f)
-                }
-                if (current.isTimelineLocked && cue.startMs >= 0L && abs(cue.startMs - currentTimelineMs) <= 45_000L) {
-                    score = (score + 0.04f).coerceAtMost(1f)
-                }
-                if (score > bestScore) {
-                    bestScore = score
-                    bestCue = cue
-                    if (score >= 0.98f) break
-                }
-            }
-            if (bestCue != null && bestScore >= 0.74f) {
-                val match = SubtitleScriptMatch(bestCue, bestScore)
-                recordMatch(match)
-                return match
-            }
-        }
-
-        // 4. Small-script linear fallback (<= 2500 cues) for heavily corrupted OCR
-        if (snapshot.size <= 2500) {
-            val globalBest = findBestCueInRange(
-                list = snapshot,
-                fromIdx = 0,
-                toIdx = snapshot.lastIndex,
-                normQuery = normQuery,
-                queryTokens = queryTokens,
-                zoneGroupHint = zoneGroupHint,
-                currentTimelineMs = if (current.isTimelineLocked) currentTimelineMs else -1L
-            )
-            if (globalBest != null && globalBest.confidence >= 0.75f) {
-                recordMatch(globalBest)
-                return globalBest
-            }
-        }
-        return null
+        val match = SubtitleScriptMatch(
+            cue = result.cue,
+            confidence = result.confidence,
+            isInstantPackVerified = result.isInstantPackVerified,
+            matchedRule = result.rule,
+            matchLatencyUs = result.latencyUs
+        )
+        recordMatch(match)
+        return match
     }
 
     /**
@@ -621,7 +619,19 @@ class SubtitleScriptEngine(
     }
 
     private fun recordMatch(match: SubtitleScriptMatch) {
-        lastMatchedIndex = match.cue.index
+        val matchedIdx = match.cue.index
+        lastMatchedIndex = matchedIdx
+        val snapshot = cues
+        if (matchedIdx >= 0 && matchedIdx < snapshot.lastIndex) {
+            val end = min(matchedIdx + PREDICTIVE_WINDOW_SIZE, snapshot.lastIndex)
+            val staged = IntArray(end - matchedIdx)
+            for (k in 1..(end - matchedIdx)) {
+                staged[k - 1] = matchedIdx + k
+            }
+            predictedNextIndices = staged
+        } else {
+            predictedNextIndices = IntArray(0)
+        }
         val nowMs = System.currentTimeMillis()
         val cur = _state.value
         val (locked, syncConf) = if (match.cue.startMs >= 0L) {
@@ -630,14 +640,19 @@ class SubtitleScriptEngine(
             cur.isTimelineLocked to cur.syncConfidencePercent
         }
         val lockBadge = if (locked) " • قفل زمان‌بندی $syncConf٪" else ""
+        val fastBadge = if (match.isInstantPackVerified) " • تایید فوری" else ""
         _state.value = cur.copy(
             matchedCount = cur.matchedCount + 1,
-            currentCueIndex = match.cue.index,
+            currentCueIndex = matchedIdx,
             activePreviewText = match.cue.translatedText,
             playbackPositionMs = if (match.cue.startMs >= 0L) match.cue.startMs else cur.playbackPositionMs,
             isTimelineLocked = locked,
             syncConfidencePercent = syncConf,
-            statusMessageFa = "مخزن بازی #${match.cue.index + 1} (${match.cue.groupHint.titleFa} • ${(match.confidence * 100).toInt()}٪$lockBadge)"
+            lastMatchedRuleNumber = match.matchedRule.number,
+            lastMatchedRuleTitleFa = match.matchedRule.titleFa,
+            lastMatchLatencyUs = match.matchLatencyUs,
+            smartRuleHits = smartMatcher.getRuleHitSnapshot(),
+            statusMessageFa = "مخزن بازی #${matchedIdx + 1} (${match.cue.groupHint.titleFa} • ${(match.confidence * 100).toInt()}٪ • قانون ${match.matchedRule.number}$fastBadge$lockBadge)"
         )
     }
 
@@ -675,37 +690,6 @@ class SubtitleScriptEngine(
             p--
         }
         return null
-    }
-
-    private fun findBestCueInRange(
-        list: List<SubtitleScriptCue>,
-        fromIdx: Int,
-        toIdx: Int,
-        normQuery: String,
-        queryTokens: Set<String>,
-        zoneGroupHint: ZoneGroup? = null,
-        currentTimelineMs: Long = -1L
-    ): SubtitleScriptMatch? {
-        var bestCue: SubtitleScriptCue? = null
-        var bestScore = 0f
-
-        for (i in fromIdx..toIdx) {
-            val cue = list[i]
-            if (cue.normalizedSource.isEmpty() || cue.translatedText.isEmpty()) continue
-            var score = computeSimilarity(normQuery, queryTokens, cue.normalizedSource, cue.sourceTokens)
-            if (zoneGroupHint != null && cue.groupHint == zoneGroupHint) {
-                score = (score + 0.03f).coerceAtMost(1f)
-            }
-            if (currentTimelineMs >= 0L && cue.startMs >= 0L && abs(cue.startMs - currentTimelineMs) <= 45_000L) {
-                score = (score + 0.04f).coerceAtMost(1f)
-            }
-            if (score > bestScore) {
-                bestScore = score
-                bestCue = cue
-                if (score >= 0.98f) break
-            }
-        }
-        return bestCue?.let { SubtitleScriptMatch(it, bestScore) }
     }
 
     fun startOrResumeTimedPlayback() {
@@ -1132,7 +1116,10 @@ class SubtitleScriptEngine(
 
         private fun parseCsvOrTsv(content: String): List<SubtitleScriptCue> {
             val out = mutableListOf<SubtitleScriptCue>()
-            val lines = content.replace("\r\n", "\n").replace('\r', '\n').lines()
+            val lines = content.removePrefix("\uFEFF")
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .lines()
             for (rawLine in lines) {
                 val line = rawLine.trim()
                 if (line.isEmpty() || line.startsWith("#")) continue
@@ -1141,22 +1128,70 @@ class SubtitleScriptEngine(
                 if (cols.size < 2) continue
                 val c0 = cols[0].trim()
                 val c1 = cols[1].trim()
-                if (c0.equals("source", true) || c0.equals("en", true) || c0.equals("id", true)) continue
+                if (c0.equals("source", true) ||
+                    c0.equals("en", true) ||
+                    c0.equals("id", true) ||
+                    c0.equals("tablename", true) ||
+                    c0.equals("table", true)
+                ) continue
+
+                // 4-column Rockstar bilingual corpus TSV: TableName \t Hash \t EnglishText \t PersianText
+                if (sep == '\t' && cols.size >= 4 && cols[0].toLongOrNull() == null) {
+                    val enRaw = cols[2].trim()
+                    val faRaw = cols[3].trim()
+                    if (enRaw.isNotEmpty() && faRaw.isNotEmpty()) {
+                        val cleanEn = enRaw.replace("~n~", " ").replace("~N~", " ").replace(Regex("\\s+"), " ").trim()
+                        val cleanFa = faRaw.replace("~n~", "\n").replace("~N~", "\n").trim()
+                        val groupHint = classifyGroupFromTableName(c0)
+                        out.add(buildCue(out.size, -1L, -1L, cleanEn, cleanFa, groupHint))
+                        continue
+                    }
+                }
 
                 // Check if 3+ columns: start, end, text OR id, en, fa
                 if (cols.size >= 3 && cols[0].toLongOrNull() != null && cols[1].toLongOrNull() != null) {
                     val startMs = cols[0].toLong()
                     val endMs = cols[1].toLong()
-                    val src = if (cols.size >= 4) cols[2].trim() else ""
-                    val fa = if (cols.size >= 4) cols[3].trim() else cols[2].trim()
+                    val src = if (cols.size >= 4) cols[2].trim().replace("~n~", " ") else ""
+                    val fa = (if (cols.size >= 4) cols[3].trim() else cols[2].trim()).replace("~n~", "\n")
                     if (fa.isNotBlank()) out.add(buildCue(out.size, startMs, endMs, src, fa, ZoneGroup.SUBTITLE))
                 } else if (cols.size >= 3 && (LATIN_CHAR_REGEX.containsMatchIn(cols[1]) && PERSIAN_CHAR_REGEX.containsMatchIn(cols[2]))) {
-                    out.add(buildCue(out.size, -1L, -1L, cols[1].trim(), cols[2].trim(), ZoneGroup.SUBTITLE))
+                    out.add(
+                        buildCue(
+                            out.size,
+                            -1L,
+                            -1L,
+                            cols[1].trim().replace("~n~", " "),
+                            cols[2].trim().replace("~n~", "\n"),
+                            ZoneGroup.SUBTITLE
+                        )
+                    )
                 } else {
-                    out.add(buildCue(out.size, -1L, -1L, c0, c1, ZoneGroup.SUBTITLE))
+                    out.add(
+                        buildCue(
+                            out.size,
+                            -1L,
+                            -1L,
+                            c0.replace("~n~", " "),
+                            c1.replace("~n~", "\n"),
+                            ZoneGroup.SUBTITLE
+                        )
+                    )
                 }
             }
             return out
+        }
+
+        private fun classifyGroupFromTableName(tableName: String): ZoneGroup {
+            val lower = tableName.lowercase(Locale.ROOT)
+            return when {
+                lower.contains("help") || lower.contains("tut") || lower.contains("hint") || lower.contains("global") ->
+                    ZoneGroup.GUIDE
+                lower.contains("obj") || lower.contains("cell") || lower.contains("sms") ||
+                    lower.contains("email") || lower.contains("phone") || lower.contains("web") ->
+                    ZoneGroup.OBJECTIVE
+                else -> ZoneGroup.SUBTITLE
+            }
         }
 
         private fun parseGenericTxt(content: String): List<SubtitleScriptCue> {
@@ -1297,94 +1332,44 @@ class SubtitleScriptEngine(
             )
         }
 
-        fun normalizeForMatching(text: String): String {
-            return text.lowercase(Locale.ROOT)
-                .replace(Regex("[^a-z0-9\\s']"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+        private const val MAX_TOKEN_POSTINGS = SmartBilingualMatcher.MAX_TOKEN_POSTINGS
+        private const val MAX_PREFIX_POSTINGS = SmartBilingualMatcher.MAX_PREFIX_POSTINGS
+        private const val PREDICTIVE_WINDOW_SIZE = SmartBilingualMatcher.PREDICTIVE_WINDOW_SIZE
+
+        val STOP_WORDS: Set<String> = SmartBilingualMatcher.STOP_WORDS
+
+        fun isDisallowedForAutoLearn(sourceText: String, translatedText: String): Boolean {
+            val src = sourceText.trim()
+            val fa = translatedText.trim()
+            if (src.startsWith("GIST_", ignoreCase = true) || fa.startsWith("GIST_", ignoreCase = true)) {
+                return true
+            }
+            if (src.contains("GIST_", ignoreCase = true) || fa.contains("GIST_", ignoreCase = true)) {
+                return true
+            }
+            return OcrTextPipeline.hasSuspiciousOcrTokens(src)
         }
 
-        fun tokenizeForIndex(norm: String): Set<String> = tokenizeNormalized(norm)
+        private fun extractHeadPrefix(norm: String, wordCount: Int): String =
+            SmartBilingualMatcher.extractHeadPrefix(norm, wordCount)
 
-        private fun tokenizeNormalized(norm: String): Set<String> {
-            if (norm.isEmpty()) return emptySet()
-            return norm.split(' ').filter { it.length >= 2 || it == "i" || it == "a" }.toSet()
-        }
+        fun normalizeForMatching(text: String): String =
+            SmartBilingualMatcher.normalizeForMatching(text)
 
-        private fun foldOcrConfusions(norm: String): String {
-            return norm
-                .replace("rn", "m")
-                .replace("vv", "w")
-                .replace('0', 'o')
-                .replace('1', 'l')
-                .replace("'", "")
-        }
+        fun tokenizeForIndex(norm: String): Set<String> =
+            SmartBilingualMatcher.tokenizeNormalized(norm)
 
-        private fun trigramDice(a: String, b: String): Float {
-            if (a.length < 3 || b.length < 3) return 0f
-            val gramsA = HashSet<String>(a.length)
-            for (i in 0..a.length - 3) gramsA.add(a.substring(i, i + 3))
-            val gramsB = HashSet<String>(b.length)
-            for (i in 0..b.length - 3) gramsB.add(b.substring(i, i + 3))
-            var common = 0
-            for (g in gramsA) if (g in gramsB) common++
-            return (2f * common) / (gramsA.size + gramsB.size).coerceAtLeast(1)
-        }
+        private fun tokenizeNormalized(norm: String): Set<String> =
+            SmartBilingualMatcher.tokenizeNormalized(norm)
+
+        fun computeTrigramDice(a: String, b: String): Float =
+            SmartBilingualMatcher.trigramDice(a, b)
 
         internal fun computeSimilarity(
             normA: String,
             tokensA: Set<String>,
             normB: String,
             tokensB: Set<String>
-        ): Float {
-            if (normA == normB) return 1f
-            val foldedA = foldOcrConfusions(normA)
-            val foldedB = foldOcrConfusions(normB)
-            if (foldedA == foldedB && foldedA.length >= 3) return 0.98f
-
-            if (normA.length >= 8 && (normB.contains(normA) || normA.contains(normB))) {
-                val lenRatio = min(normA.length, normB.length).toFloat() / max(normA.length, normB.length).toFloat()
-                if (lenRatio >= 0.70f) return 0.88f + (lenRatio * 0.1f)
-            }
-            if (tokensA.isEmpty() || tokensB.isEmpty()) return 0f
-            val intersection = tokensA.count { it in tokensB }
-            val union = tokensA.size + tokensB.size - intersection
-            val jaccard = intersection.toFloat() / union.coerceAtLeast(1).toFloat()
-
-            // When OCR merges/splits words (e.g. "I'm" -> "lm" or "come on" -> "comeon"),
-            // trigram Dice still rescues the exact line even if word Jaccard dips to 0.30!
-            val tri = trigramDice(foldedA, foldedB)
-            if (jaccard < 0.35f && tri < 0.58f) return max(jaccard, tri * 0.85f)
-
-            val maxLen = max(foldedA.length, foldedB.length)
-            if (abs(foldedA.length - foldedB.length) > maxLen * 0.42f) return max(jaccard, tri)
-            val editDist = levenshteinBounded(foldedA, foldedB, (maxLen * 0.36f).toInt().coerceAtLeast(3))
-            val charSim = if (editDist >= 0) 1f - (editDist.toFloat() / maxLen.coerceAtLeast(1).toFloat()) else tri
-            return (jaccard * 0.32f + tri * 0.28f + charSim * 0.40f).coerceIn(0f, 1f)
-        }
-
-        private fun levenshteinBounded(a: String, b: String, maxDist: Int): Int {
-            val n = a.length
-            val m = b.length
-            if (abs(n - m) > maxDist) return -1
-            var prev = IntArray(m + 1) { it }
-            var curr = IntArray(m + 1)
-            for (i in 1..n) {
-                curr[0] = i
-                var rowMin = i
-                val ca = a[i - 1]
-                for (j in 1..m) {
-                    val cost = if (ca == b[j - 1]) 0 else 1
-                    val v = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
-                    curr[j] = v
-                    if (v < rowMin) rowMin = v
-                }
-                if (rowMin > maxDist) return -1
-                val tmp = prev
-                prev = curr
-                curr = tmp
-            }
-            return if (prev[m] <= maxDist) prev[m] else -1
-        }
+        ): Float = SmartBilingualMatcher.computeSimilarity(normA, tokensA, normB, tokensB)
     }
 }

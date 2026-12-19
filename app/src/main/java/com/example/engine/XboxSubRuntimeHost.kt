@@ -115,6 +115,9 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     private val lastCameraFrameProcessedMs = AtomicLong(0L)
     private val lastTranslatedHashByZone = ConcurrentHashMap<Int, String>()
     private val latestSequenceByZone = ConcurrentHashMap<Int, Long>()
+    private val latestPublishedSeqByGroup = ConcurrentHashMap<ZoneGroup, Long>()
+    private val currentlyDisplayedTextByGroup = ConcurrentHashMap<ZoneGroup, String>()
+    private val lastDisplayedTouchMsByGroup = ConcurrentHashMap<ZoneGroup, Long>()
     private val lastZoneVisualFingerprint = ConcurrentHashMap<Int, Pair<Long, Long>>()
     private val zoneWorkJobs = ConcurrentHashMap<Int, Job>()
     private val lastActivityTimestampMs = AtomicLong(System.currentTimeMillis())
@@ -409,6 +412,9 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             zoneWorkJobs.values.forEach { it.cancel() }
             zoneWorkJobs.clear()
             latestSequenceByZone.clear()
+            latestPublishedSeqByGroup.clear()
+            currentlyDisplayedTextByGroup.clear()
+            lastDisplayedTouchMsByGroup.clear()
             stability.resetAll()
             lastTranslatedHashByZone.clear()
             lastZoneVisualFingerprint.clear()
@@ -1102,17 +1108,24 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
         val glossarySnap = cachedGlossary.value
         val delayMs = cfg.translationDelayMs.coerceIn(0L, 1200L)
+        val settleDelayMs = delayMs.coerceAtLeast(TextStabilityCoordinator.DEFAULT_SETTLE_DELAY_MS)
         val needsConsensus = delayMs >= 200L
+        val activeProfileForProbe = getActiveGameProfile()
+        val packProbeEnabled = subtitleScriptEngine.state.value.isLoaded &&
+            (activeProfileForProbe?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE) != PackTranslationPolicy.LIVE_ONLY
 
         for ((zone, filteredText, skippedUnchanged) in recognizedResults) {
             if (skippedUnchanged) continue
+            val isInstantPackVerified = packProbeEnabled && !filteredText.isNullOrBlank() &&
+                subtitleScriptEngine.peekInstantPackMatch(filteredText, zone.group)
             val decision = stability.evaluateZoneObservation(
                 zone = zone,
                 filteredText = filteredText,
                 transientHoldMs = cfg.transientHoldDurationMs,
                 globalTtsEnabled = cfg.ttsEnabled,
-                requireConsensus = needsConsensus,
-                debounceMs = delayMs
+                requireConsensus = needsConsensus && !isInstantPackVerified,
+                debounceMs = settleDelayMs,
+                isInstantPackVerified = isInstantPackVerified
             ) ?: continue
 
             if (decision.shouldClearOverlay) {
@@ -1269,7 +1282,8 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 if (settingsSnapshot.autoLearnEnabled &&
                     activePackId.isNotBlank() &&
                     cleanEnglish.length >= 4 &&
-                    result.translatedText.length >= 2
+                    result.translatedText.length >= 2 &&
+                    !SubtitleScriptEngine.isDisallowedForAutoLearn(cleanEnglish, result.translatedText)
                 ) {
                     val learnedCue = subtitleScriptEngine.appendAutoLearnedCue(
                         sourceText = cleanEnglish,
@@ -1312,7 +1326,28 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         statusOverride: String? = null
     ) {
         val fa = translatedText
-        lastActivityTimestampMs.set(System.currentTimeMillis())
+        val nowMs = System.currentTimeMillis()
+        lastActivityTimestampMs.set(nowMs)
+
+        // Monotonic sequenceId guard: discard any late/out-of-order result strictly older than latest published
+        val prevPublishedSeq = latestPublishedSeqByGroup[zone.group] ?: 0L
+        if (enforceLatestSequence && sequence < prevPublishedSeq) {
+            return
+        }
+
+        // Zero-Flicker Idempotent Display:
+        // If newDisplayText == currentlyDisplayedText, ONLY extend the hold timer —
+        // do NOT re-render overlay UI, re-animate, re-record history, or re-push to TV.
+        if (currentlyDisplayedTextByGroup[zone.group] == fa) {
+            lastDisplayedTouchMsByGroup[zone.group] = nowMs
+            latestPublishedSeqByGroup[zone.group] = maxOf(prevPublishedSeq, sequence)
+            return
+        }
+
+        latestPublishedSeqByGroup[zone.group] = maxOf(prevPublishedSeq, sequence)
+        currentlyDisplayedTextByGroup[zone.group] = fa
+        lastDisplayedTouchMsByGroup[zone.group] = nowMs
+
         _operationStatus.value = OperationStatus.SUCCESS
         _statusBannerMessage.value = statusOverride ?: "ترجمه ${zone.group.titleFa} به‌روزرسانی شد (#$sequence)"
 
@@ -1372,6 +1407,8 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     }
 
     private suspend fun clearZoneOutput(zone: ZoneConfig) {
+        currentlyDisplayedTextByGroup.remove(zone.group)
+        lastDisplayedTouchMsByGroup.remove(zone.group)
         val nextMap = _activeSubtitlesByGroup.value.toMutableMap()
         if (nextMap.remove(zone.group) != null) {
             _activeSubtitlesByGroup.value = nextMap
@@ -1430,6 +1467,9 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         zoneWorkJobs.values.forEach { it.cancel() }
         zoneWorkJobs.clear()
         latestSequenceByZone.clear()
+        latestPublishedSeqByGroup.clear()
+        currentlyDisplayedTextByGroup.clear()
+        lastDisplayedTouchMsByGroup.clear()
         stability.resetAll()
         lastTranslatedHashByZone.clear()
         ScreenCaptureBridge.updateCapturing(false, null)

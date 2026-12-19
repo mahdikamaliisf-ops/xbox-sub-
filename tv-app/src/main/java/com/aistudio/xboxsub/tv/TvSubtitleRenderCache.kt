@@ -88,8 +88,8 @@ class TvSubtitleRenderCache(
 
         val normalizedText = subtitle.text.trim()
         val incomingHash = subtitle.contentHash.ifBlank { computeContentHash(normalizedText) }
-        val styleSig = buildStyleSignature(config, screenWidthPx, screenHeightPx, density, scaledDensity)
         val geometrySig = buildGeometrySignature(config, screenWidthPx, screenHeightPx, density, scaledDensity)
+        val styleSig = buildStyleSignature(geometrySig, config)
 
         if (prev != null &&
             prev.isVisible &&
@@ -192,13 +192,10 @@ class TvSubtitleRenderCache(
     }
 
     private fun buildStyleSignature(
-        cfg: TvGroupStyleConfig,
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        density: Float,
-        scaledDensity: Float
-    ): String = buildString {
-        append(buildGeometrySignature(cfg, screenWidthPx, screenHeightPx, density, scaledDensity)).append('|')
+        geometrySig: String,
+        cfg: TvGroupStyleConfig
+    ): String = buildString(geometrySig.length + 64) {
+        append(geometrySig).append('|')
         append(cfg.textColorHex).append('|')
         append(cfg.bgColorHex).append('|')
         append(cfg.bgOpacity).append('|')
@@ -212,14 +209,38 @@ class TvSubtitleRenderCache(
     companion object {
         private val WHITESPACE_RUN_REGEX = Regex("\\s+")
         private val INVISIBLE_NOISE_REGEX = Regex("[\u200B\u200E\u200F\uFEFF]+")
+        private val SHA256_LOCAL = object : ThreadLocal<MessageDigest>() {
+            override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+        }
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
         /**
          * Normalizes subtitle text by collapsing whitespace runs and stripping invisible zero-width
-         * control marks (while preserving Persian ZWNJ U+200C) so minor transmission formatting
-         * differences do not invalidate the overlay cache.
+         * control marks (while preserving Persian ZWNJ U+200C) with a fast-path for clean strings.
          */
         fun normalizeTextContent(raw: String): String {
-            return raw
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            var needsClean = false
+            var prevSpace = false
+            for (i in trimmed.indices) {
+                val c = trimmed[i]
+                if (c == '\u200B' || c == '\u200E' || c == '\u200F' || c == '\uFEFF' || c == '\n' || c == '\r' || c == '\t') {
+                    needsClean = true
+                    break
+                }
+                if (c == ' ') {
+                    if (prevSpace) {
+                        needsClean = true
+                        break
+                    }
+                    prevSpace = true
+                } else {
+                    prevSpace = false
+                }
+            }
+            if (!needsClean) return trimmed
+            return trimmed
                 .replace(INVISIBLE_NOISE_REGEX, "")
                 .replace(WHITESPACE_RUN_REGEX, " ")
                 .trim()
@@ -228,15 +249,16 @@ class TvSubtitleRenderCache(
         fun computeContentHash(raw: String): String {
             val normalized = normalizeTextContent(raw)
             if (normalized.isEmpty()) return ""
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(normalized.toByteArray(Charsets.UTF_8))
-            return buildString(32) {
-                for (i in 0 until 16) {
-                    val v = digest[i].toInt() and 0xFF
-                    if (v < 0x10) append('0')
-                    append(v.toString(16))
-                }
+            val md = SHA256_LOCAL.get() ?: MessageDigest.getInstance("SHA-256")
+            md.reset()
+            val digest = md.digest(normalized.toByteArray(Charsets.UTF_8))
+            val out = CharArray(32)
+            for (i in 0 until 16) {
+                val v = digest[i].toInt() and 0xFF
+                out[i * 2] = HEX_CHARS[v ushr 4]
+                out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
             }
+            return String(out)
         }
     }
 }

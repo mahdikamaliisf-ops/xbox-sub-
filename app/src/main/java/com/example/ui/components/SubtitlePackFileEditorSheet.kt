@@ -205,11 +205,16 @@ fun SubtitlePackFileEditorDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val smartRuleTag = if (scriptState.lastMatchedRuleNumber > 0) {
+                                " • قانون #${scriptState.lastMatchedRuleNumber} (${scriptState.lastMatchLatencyUs}µs)"
+                            } else {
+                                " • ۱۰ قانون هوشمند فعال"
+                            }
                             Text(
                                 text = if (scriptState.isLoaded) {
-                                    "${scriptState.totalCues} خط در ${rawFiles.size.coerceAtLeast(scriptState.totalFiles)} فایل • پوشه: ${scriptState.activeFolderName.ifBlank { "موقت" }}"
+                                    "${scriptState.totalCues} خط در ${rawFiles.size.coerceAtLeast(scriptState.totalFiles)} فایل$smartRuleTag"
                                 } else {
-                                    "یک مخزن بازی را انتخاب یا فایل ZIP/RAR/OXT/SRT وارد کنید"
+                                    "یک مخزن بازی را انتخاب یا فایل ZIP/RAR/OXT/SRT وارد کنید (۱۰ قانون هوشمند آماده)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,

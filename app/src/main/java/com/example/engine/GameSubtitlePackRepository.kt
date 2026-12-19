@@ -233,6 +233,16 @@ object GameSubtitlePackRepository {
             }
         }
         collectAssetDir(DEFAULT_GTA_V_ASSET_DIR, "")
+        // Optional 74K Rockstar bilingual corpus TSV bundled in root assets or pack folder
+        if (entries.none { it.relativePath.equals("gtav_bilingual_corpus.tsv", ignoreCase = true) }) {
+            runCatching {
+                context.assets.open("gtav_bilingual_corpus.tsv").use {
+                    SubtitleScriptEngine.decodeTextSmart(it.readBytes())
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { tsvText ->
+                entries.add(ExtractedSubtitleEntry("gtav_bilingual_corpus.tsv", tsvText))
+            }
+        }
         if (entries.isEmpty()) {
             return Result.failure(IllegalStateException("فایل‌های مخزن پیش‌فرض GTA V در بسته برنامه یافت نشدند."))
         }

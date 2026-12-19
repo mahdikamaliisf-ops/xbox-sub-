@@ -30,8 +30,12 @@ data class HttpResponsePayload(
 object TvHttpServer {
     private const val TAG = "TvHttpServer"
     private const val PROTOCOL_VERSION = 1
-    const val APP_VERSION_NAME = "2.4.0"
-    const val APP_VERSION_CODE = 6
+    const val APP_VERSION_NAME = "2.5.0"
+    const val APP_VERSION_CODE = 7
+
+    private val MULTI_SLASH_REGEX = Regex("/+")
+    private val NEWLINE_REGEX = Regex("\\r?\\n")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var acceptJob: Job? = null
@@ -176,7 +180,7 @@ object TvHttpServer {
             rawTarget.substringBefore("?")
         }
         val collapsed = extracted.trim()
-            .replace(Regex("/+"), "/")
+            .replace(MULTI_SLASH_REGEX, "/")
             .trimEnd('/')
             .lowercase()
         val withoutApiPrefix = when {
@@ -214,9 +218,9 @@ object TvHttpServer {
         val headerText = headerBuffer.toString(Charsets.UTF_8.name())
         if (headerText.isBlank()) return null
 
-        val lines = headerText.split(Regex("\\r?\\n"))
+        val lines = headerText.split(NEWLINE_REGEX)
         val requestLine = lines.firstOrNull { it.isNotBlank() }?.trim() ?: return null
-        val parts = requestLine.split(Regex("\\s+"))
+        val parts = requestLine.split(WHITESPACE_REGEX)
         if (parts.size < 2) return null
 
         val method = parts[0].uppercase()
@@ -269,7 +273,10 @@ object TvHttpServer {
                         put("versionName", APP_VERSION_NAME)
                         put("versionCode", APP_VERSION_CODE)
                         put("port", boundPort)
+                        val activeProfile = TvReceiverManager.getActiveProfile()
                         put("themePreset", TvReceiverManager.themePreset.value.id)
+                        put("activeProfileId", activeProfile?.id ?: "")
+                        put("activeProfileName", activeProfile?.name ?: "")
                         put("overlayRunning", TvReceiverManager.isOverlayServiceRunning.value)
                         put("activeGroups", JSONArray(TvReceiverManager.activeSubtitles.value.keys.map { it.id }))
                         put("timestamp", System.currentTimeMillis())
@@ -334,9 +341,12 @@ object TvHttpServer {
                         val cfg = TvReceiverManager.groupConfigs.value[g] ?: TvGroupStyleConfig.defaultFor(g)
                         groupsArr.put(cfg.toJson())
                     }
+                    val activeProfile = TvReceiverManager.getActiveProfile()
                     HttpResponsePayload(200, "OK", JSONObject().apply {
                         put("ok", true)
                         put("themePreset", TvReceiverManager.themePreset.value.id)
+                        put("activeProfileId", activeProfile?.id ?: "")
+                        put("activeProfileName", activeProfile?.name ?: "")
                         put("overlayRunning", TvReceiverManager.isOverlayServiceRunning.value)
                         put("groups", groupsArr)
                     }.toString())
@@ -347,6 +357,72 @@ object TvHttpServer {
                     val res = TvReceiverManager.applyRemoteSettings(json)
                     val code = if (res.optBoolean("ok")) 200 else 400
                     HttpResponsePayload(code, if (code == 200) "OK" else "Bad Request", res.toString())
+                }
+
+                (normalizedMethod == "GET" || normalizedMethod == "HEAD") && path == "/profiles" -> {
+                    val arr = JSONArray()
+                    TvReceiverManager.gameProfiles.value.forEach { arr.put(it.toJson()) }
+                    HttpResponsePayload(200, "OK", JSONObject().apply {
+                        put("ok", true)
+                        put("activeProfileId", TvReceiverManager.activeProfileId.value ?: "")
+                        put("profiles", arr)
+                    }.toString())
+                }
+
+                normalizedMethod == "POST" && path == "/profiles/save" -> {
+                    val json = JSONObject(body)
+                    val profileId = json.optString("id").trim()
+                    val name = json.optString("name").trim()
+                    val note = json.optString("note", "").trim()
+                    val saved = if (profileId.isNotEmpty() && TvReceiverManager.gameProfiles.value.any { it.id == profileId }) {
+                        TvReceiverManager.updateProfileWithCurrentSettings(profileId)
+                    } else {
+                        TvReceiverManager.saveCurrentAsProfile(name = name, note = note)
+                    }
+                    if (saved != null) {
+                        HttpResponsePayload(200, "OK", JSONObject().apply {
+                            put("ok", true)
+                            put("profile", saved.toJson())
+                        }.toString())
+                    } else {
+                        HttpResponsePayload(400, "Bad Request", JSONObject().apply {
+                            put("ok", false)
+                            put("error", "invalid_profile_name")
+                        }.toString())
+                    }
+                }
+
+                normalizedMethod == "POST" && path == "/profiles/apply" -> {
+                    val json = JSONObject(body)
+                    val profileId = json.optString("id").trim()
+                    val includeTheme = json.optBoolean("includeTheme", true)
+                    val applied = TvReceiverManager.applyProfile(profileId, includeTheme = includeTheme)
+                    if (applied != null) {
+                        HttpResponsePayload(200, "OK", JSONObject().apply {
+                            put("ok", true)
+                            put("activeProfileId", applied.id)
+                            put("activeProfileName", applied.name)
+                        }.toString())
+                    } else {
+                        HttpResponsePayload(404, "Not Found", JSONObject().apply {
+                            put("ok", false)
+                            put("error", "profile_not_found")
+                        }.toString())
+                    }
+                }
+
+                normalizedMethod == "POST" && path == "/profiles/delete" -> {
+                    val json = JSONObject(body)
+                    val profileId = json.optString("id").trim()
+                    val deleted = TvReceiverManager.deleteProfile(profileId)
+                    HttpResponsePayload(
+                        if (deleted) 200 else 400,
+                        if (deleted) "OK" else "Bad Request",
+                        JSONObject().apply {
+                            put("ok", deleted)
+                            if (!deleted) put("error", "cannot_delete_profile")
+                        }.toString()
+                    )
                 }
 
                 (normalizedMethod == "POST" || normalizedMethod == "GET") &&

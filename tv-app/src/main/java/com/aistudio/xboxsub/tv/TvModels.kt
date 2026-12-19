@@ -298,3 +298,206 @@ enum class TvConnectionState(val titleFa: String, val isOnline: Boolean) {
     STALE_CLEARED("پاکسازی خودکار به دلیل قطع ارتباط (>۲۵ ثانیه)", false),
     ERROR("خطا در راه‌اندازی شبکه", false)
 }
+
+/**
+ * Saved per-game Android TV layout & overlay style snapshot.
+ * Allows instant one-click restoration of all 4 box coordinates/sizes, fonts, colors,
+ * opacity, borders, shadows, durations, and TV theme whenever settings get messed up.
+ */
+data class TvGameProfile(
+    val id: String,
+    val name: String,
+    val note: String = "",
+    val isBuiltIn: Boolean = false,
+    val isPinned: Boolean = false,
+    val themePreset: TvThemePreset = TvThemePreset.XBOX_NEON,
+    val groups: Map<TvGroupType, TvGroupStyleConfig>,
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("note", note)
+        put("isBuiltIn", isBuiltIn)
+        put("isPinned", isPinned)
+        put("themePreset", themePreset.id)
+        put("updatedAtMs", updatedAtMs)
+        val groupsObj = JSONObject()
+        TvGroupType.entries.forEach { g ->
+            val cfg = groups[g] ?: TvGroupStyleConfig.defaultFor(g)
+            groupsObj.put(g.id, cfg.toJson())
+        }
+        put("groups", groupsObj)
+    }
+
+    companion object {
+        val QUICK_GAME_NAMES = listOf(
+            "GTA V",
+            "GTA IV",
+            "Red Dead Redemption 2",
+            "Tomb Raider",
+            "Resident Evil Village",
+            "Resident Evil 7",
+            "Cyberpunk 2077",
+            "God of War",
+            "The Last of Us",
+            "FC / FIFA"
+        )
+
+        fun fromJson(obj: JSONObject): TvGameProfile? {
+            val id = obj.optString("id").trim()
+            val name = obj.optString("name").trim()
+            if (id.isEmpty() || name.isEmpty()) return null
+            val groupsObj = obj.optJSONObject("groups")
+            val groupsMap = TvGroupType.entries.associateWith { g ->
+                val raw = groupsObj?.optJSONObject(g.id)
+                if (raw != null) TvGroupStyleConfig.fromJson(raw)
+                else TvGroupStyleConfig.defaultFor(g)
+            }
+            return TvGameProfile(
+                id = id,
+                name = name,
+                note = obj.optString("note", "").trim(),
+                isBuiltIn = obj.optBoolean("isBuiltIn", false),
+                isPinned = obj.optBoolean("isPinned", false),
+                themePreset = TvThemePreset.fromId(obj.optString("themePreset", TvThemePreset.XBOX_NEON.id)),
+                groups = groupsMap,
+                updatedAtMs = obj.optLong("updatedAtMs", 0L)
+            )
+        }
+
+        fun builtInProfiles(): List<TvGameProfile> {
+            val baseDefaults = TvGroupType.entries.associateWith { TvGroupStyleConfig.defaultFor(it) }
+            return listOf(
+                TvGameProfile(
+                    id = "builtin_standard",
+                    name = "استاندارد عمومی",
+                    note = "چیدمان متعادل برای اغلب بازی‌های کنسولی",
+                    isBuiltIn = true,
+                    isPinned = true,
+                    themePreset = TvThemePreset.XBOX_NEON,
+                    groups = TvLayoutPreset.STANDARD.buildConfigs(baseDefaults)
+                ),
+                TvGameProfile(
+                    id = "builtin_gtav",
+                    name = "GTA V",
+                    note = "دیالوگ پایین + راهنمای نقشه بالا چپ + گوشی مایکل پایین راست",
+                    isBuiltIn = true,
+                    isPinned = true,
+                    themePreset = TvThemePreset.CYBER_EDGE,
+                    groups = TvLayoutPreset.GTA_V.buildConfigs(baseDefaults)
+                ),
+                TvGameProfile(
+                    id = "builtin_gtaiv",
+                    name = "GTA IV",
+                    note = "دیالوگ پایین وسط + راهنمای لیبرتی‌سیتی بالا چپ",
+                    isBuiltIn = true,
+                    themePreset = TvThemePreset.HORIZON_ROYAL,
+                    groups = baseDefaults.mapValues { (g, cfg) ->
+                        when (g) {
+                            TvGroupType.SUBTITLE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.BOTTOM,
+                                xPercent = 0.11f, yPercent = 0.81f, widthPercent = 0.78f, heightPercent = 0.15f,
+                                fontSizeSp = 30f, textColorHex = 0xFFFFFFFFL, hasBorder = false, bgOpacity = 0.65f
+                            )
+                            TvGroupType.GUIDE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.TOP_LEFT,
+                                xPercent = 0.02f, yPercent = 0.03f, widthPercent = 0.36f, heightPercent = 0.20f,
+                                fontSizeSp = 20f, hasBorder = true
+                            )
+                            TvGroupType.OBJECTIVE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.BOTTOM_RIGHT,
+                                xPercent = 0.73f, yPercent = 0.50f, widthPercent = 0.24f, heightPercent = 0.36f,
+                                fontSizeSp = 19f, hasBorder = true
+                            )
+                            TvGroupType.FREE -> cfg.copy(enabled = false)
+                        }
+                    }
+                ),
+                TvGameProfile(
+                    id = "builtin_rdr2",
+                    name = "Red Dead Redemption 2",
+                    note = "داستانی سینمایی، زیرنویس بزرگ و بدون کادر دور دیالوگ",
+                    isBuiltIn = true,
+                    isPinned = true,
+                    themePreset = TvThemePreset.CRIMSON_MYTH,
+                    groups = TvLayoutPreset.STORY_CINEMATIC.buildConfigs(baseDefaults).mapValues { (g, cfg) ->
+                        if (g == TvGroupType.SUBTITLE) {
+                            cfg.copy(
+                                fontSizeSp = 32f,
+                                textColorHex = 0xFFFFF8E1L,
+                                bgOpacity = 0.52f,
+                                hasBorder = false,
+                                shadowRadiusDp = 3f
+                            )
+                        } else cfg
+                    }
+                ),
+                TvGameProfile(
+                    id = "builtin_tomb_raider",
+                    name = "Tomb Raider",
+                    note = "مناسب سه‌گانه Tomb Raider با کادر اسناد و یادداشت‌ها",
+                    isBuiltIn = true,
+                    themePreset = TvThemePreset.HORIZON_ROYAL,
+                    groups = baseDefaults.mapValues { (g, cfg) ->
+                        when (g) {
+                            TvGroupType.SUBTITLE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.BOTTOM,
+                                xPercent = 0.09f, yPercent = 0.81f, widthPercent = 0.82f, heightPercent = 0.15f,
+                                fontSizeSp = 30f, textColorHex = 0xFFFFD600L, bgOpacity = 0.58f, hasBorder = false
+                            )
+                            TvGroupType.GUIDE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.TOP_LEFT,
+                                xPercent = 0.03f, yPercent = 0.04f, widthPercent = 0.33f, heightPercent = 0.16f,
+                                fontSizeSp = 20f, hasBorder = true
+                            )
+                            TvGroupType.OBJECTIVE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.TOP_RIGHT,
+                                xPercent = 0.64f, yPercent = 0.04f, widthPercent = 0.33f, heightPercent = 0.18f,
+                                fontSizeSp = 20f, hasBorder = true
+                            )
+                            TvGroupType.FREE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.CENTER,
+                                xPercent = 0.18f, yPercent = 0.28f, widthPercent = 0.64f, heightPercent = 0.38f,
+                                fontSizeSp = 22f, bgOpacity = 0.82f, hasBorder = true
+                            )
+                        }
+                    }
+                ),
+                TvGameProfile(
+                    id = "builtin_re_village",
+                    name = "Resident Evil 7 / 8",
+                    note = "مناسب بازی‌های ترسناک OLED با پس‌زمینه کم‌نور و خوانا",
+                    isBuiltIn = true,
+                    themePreset = TvThemePreset.STEALTH_OLED,
+                    groups = baseDefaults.mapValues { (g, cfg) ->
+                        when (g) {
+                            TvGroupType.SUBTITLE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.BOTTOM,
+                                xPercent = 0.10f, yPercent = 0.82f, widthPercent = 0.80f, heightPercent = 0.14f,
+                                fontSizeSp = 30f, textColorHex = 0xFFE2E8F0L, bgColorHex = 0xFF000000L,
+                                bgOpacity = 0.62f, hasBorder = false, shadowRadiusDp = 2.5f
+                            )
+                            TvGroupType.GUIDE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.TOP_LEFT,
+                                xPercent = 0.03f, yPercent = 0.04f, widthPercent = 0.34f, heightPercent = 0.16f,
+                                fontSizeSp = 20f, bgOpacity = 0.72f, hasBorder = true, borderColorHex = 0xFF94A3B8L
+                            )
+                            TvGroupType.OBJECTIVE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.TOP_RIGHT,
+                                xPercent = 0.65f, yPercent = 0.04f, widthPercent = 0.32f, heightPercent = 0.16f,
+                                fontSizeSp = 20f, bgOpacity = 0.72f, hasBorder = true, borderColorHex = 0xFFEF4444L
+                            )
+                            TvGroupType.FREE -> cfg.copy(
+                                displayLocation = TvDisplayLocation.CENTER,
+                                xPercent = 0.18f, yPercent = 0.25f, widthPercent = 0.64f, heightPercent = 0.42f,
+                                fontSizeSp = 22f, bgColorHex = 0xFF0A0D10L, bgOpacity = 0.86f, hasBorder = true
+                            )
+                        }
+                    }
+                )
+            )
+        }
+    }
+}
+

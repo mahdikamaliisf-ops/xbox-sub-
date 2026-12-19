@@ -67,7 +67,9 @@ class OcrAndStabilityTest {
         val subtitleZone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }.copy(ttsEnabled = true)
         val guideZone = ZoneConfig.defaults().first { it.group == ZoneGroup.GUIDE }.copy(isActive = true, ttsEnabled = true)
 
-        val d1 = coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 1000L)
+        // Frame 1 at t=1000ms held for stabilization, promoted after DEFAULT_SETTLE_DELAY_MS (80ms)
+        assertNull(coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 1000L))
+        val d1 = coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 1090L)
         assertNotNull(d1)
         assertTrue(d1!!.shouldTranslate)
         assertTrue(d1.shouldSpeak)
@@ -89,13 +91,15 @@ class OcrAndStabilityTest {
         assertFalse(cleared.shouldSpeak)
         assertTrue(cleared.sequenceNumber > d1.sequenceNumber)
 
-        // Returning after clear -> translates & speaks again
-        val returned = coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 3500L)
+        // Returning after clear -> held then translates & speaks again
+        assertNull(coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 3500L))
+        val returned = coordinator.evaluateZoneObservation(subtitleZone, "We must leave now.", 1000L, true, nowMs = 3590L)
         assertNotNull(returned)
         assertTrue(returned!!.shouldSpeak)
 
         // GUIDE zone must NEVER speak even if flag forced
-        val guideDecision = coordinator.evaluateZoneObservation(guideZone, "Press X to reload", 1000L, true, nowMs = 3600L)
+        assertNull(coordinator.evaluateZoneObservation(guideZone, "Press X to reload", 1000L, true, nowMs = 3600L))
+        val guideDecision = coordinator.evaluateZoneObservation(guideZone, "Press X to reload", 1000L, true, nowMs = 3690L)
         assertNotNull(guideDecision)
         assertTrue(guideDecision!!.shouldTranslate)
         assertFalse(guideDecision.shouldSpeak)
@@ -153,7 +157,8 @@ class OcrAndStabilityTest {
         val coordinator = TextStabilityCoordinator()
         val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.GUIDE }.copy(isActive = true)
 
-        val d1 = coordinator.evaluateZoneObservation(zone, "Search", 1500L, globalTtsEnabled = false, nowMs = 1000L)
+        assertNull(coordinator.evaluateZoneObservation(zone, "Search", 1500L, globalTtsEnabled = false, nowMs = 1000L))
+        val d1 = coordinator.evaluateZoneObservation(zone, "Search", 1500L, globalTtsEnabled = false, nowMs = 1090L)
         assertNotNull(d1)
         assertEquals("Search", d1!!.normalizedText)
 
@@ -243,19 +248,46 @@ class OcrAndStabilityTest {
         val coordinator = TextStabilityCoordinator()
         val subtitleZone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }.copy(ttsEnabled = true)
 
-        val immediate = coordinator.evaluateZoneObservation(
+        // Unverified OCR with debounceMs=0 still enforces MIN_HOLD_SETTLE_MS (60ms) before promoting
+        val unverifiedFirst = coordinator.evaluateZoneObservation(
             zone = subtitleZone,
             filteredText = "Move to extraction point.",
             transientHoldMs = 1500L,
             globalTtsEnabled = true,
             nowMs = 1000L,
             requireConsensus = false,
-            debounceMs = 0L
+            debounceMs = 0L,
+            isInstantPackVerified = false
         )
-        assertNotNull(immediate)
-        assertTrue(immediate!!.shouldTranslate)
-        assertTrue(immediate.shouldSpeak)
-        assertEquals("Move to extraction point.", immediate.normalizedText)
+        assertNull(unverifiedFirst)
+        val unverifiedSettled = coordinator.evaluateZoneObservation(
+            zone = subtitleZone,
+            filteredText = "Move to extraction point.",
+            transientHoldMs = 1500L,
+            globalTtsEnabled = true,
+            nowMs = 1070L,
+            requireConsensus = false,
+            debounceMs = 0L,
+            isInstantPackVerified = false
+        )
+        assertNotNull(unverifiedSettled)
+        assertTrue(unverifiedSettled!!.shouldTranslate)
+        assertTrue(unverifiedSettled.shouldSpeak)
+        assertEquals("Move to extraction point.", unverifiedSettled.normalizedText)
+
+        // Pack-verified cue promotes immediately on first frame (0ms)
+        val instantPackVerified = coordinator.evaluateZoneObservation(
+            zone = subtitleZone,
+            filteredText = "Extraction chopper inbound!",
+            transientHoldMs = 1500L,
+            globalTtsEnabled = true,
+            nowMs = 1100L,
+            requireConsensus = false,
+            debounceMs = 0L,
+            isInstantPackVerified = true
+        )
+        assertNotNull(instantPackVerified)
+        assertEquals("Extraction chopper inbound!", instantPackVerified!!.normalizedText)
     }
 
     @Test
@@ -276,23 +308,41 @@ class OcrAndStabilityTest {
         val freeZone = ZoneConfig.defaults().first { it.group == ZoneGroup.FREE }.copy(isActive = true, ttsEnabled = true)
         val objZone = ZoneConfig.defaults().first { it.group == ZoneGroup.OBJECTIVE }.copy(isActive = true, ttsEnabled = true)
 
+        assertNull(
+            coordinator.evaluateZoneObservation(
+                zone = freeZone,
+                filteredText = "Find the hidden key in the vault.",
+                transientHoldMs = 1500L,
+                globalTtsEnabled = true,
+                nowMs = 1000L
+            )
+        )
         val freeDecision = coordinator.evaluateZoneObservation(
             zone = freeZone,
             filteredText = "Find the hidden key in the vault.",
             transientHoldMs = 1500L,
             globalTtsEnabled = true,
-            nowMs = 1000L
+            nowMs = 1090L
         )
         assertNotNull(freeDecision)
         assertTrue(freeDecision!!.shouldTranslate)
         assertTrue(freeDecision.shouldSpeak)
 
+        assertNull(
+            coordinator.evaluateZoneObservation(
+                zone = objZone,
+                filteredText = "Objective: Reach the tower",
+                transientHoldMs = 1500L,
+                globalTtsEnabled = true,
+                nowMs = 1200L
+            )
+        )
         val objDecision = coordinator.evaluateZoneObservation(
             zone = objZone,
             filteredText = "Objective: Reach the tower",
             transientHoldMs = 1500L,
             globalTtsEnabled = true,
-            nowMs = 1200L
+            nowMs = 1290L
         )
         assertNotNull(objDecision)
         assertTrue(objDecision!!.shouldTranslate)
@@ -318,12 +368,21 @@ class OcrAndStabilityTest {
         val coordinator = TextStabilityCoordinator()
         val subtitleZone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }.copy(ttsEnabled = true)
 
+        assertNull(
+            coordinator.evaluateZoneObservation(
+                zone = subtitleZone,
+                filteredText = "We need to secure the bridge before nightfall.",
+                transientHoldMs = 1500L,
+                globalTtsEnabled = true,
+                nowMs = 1000L
+            )
+        )
         val active = coordinator.evaluateZoneObservation(
             zone = subtitleZone,
             filteredText = "We need to secure the bridge before nightfall.",
             transientHoldMs = 1500L,
             globalTtsEnabled = true,
-            nowMs = 1000L
+            nowMs = 1090L
         )
         assertNotNull(active)
 
@@ -412,38 +471,42 @@ class OcrAndStabilityTest {
 
         val coordinator = TextStabilityCoordinator()
         val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }
-        val first = coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1000L)
+        assertNull(coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1000L))
+        val first = coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1090L)
         assertNotNull(first)
         assertNotNull(coordinator.getActiveHash(zone.id))
 
-        // Simulate translation error -> invalidateZone clears lock so very next frame retries immediately!
+        // Simulate translation error -> invalidateZone clears lock so retry commits on the next settled observation
         coordinator.invalidateZone(zone.id)
         assertNull(coordinator.getActiveHash(zone.id))
-        val retry = coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1055L)
+        assertNull(coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1145L))
+        val retry = coordinator.evaluateZoneObservation(zone, "Reload your rifle!", 1500L, false, nowMs = 1235L)
         assertNotNull(retry)
         assertEquals("Reload your rifle!", retry!!.normalizedText)
     }
 
     @Test
-    fun `progressive typewriter subtitle growth coalesces without bursting while distinct sentences fire immediately`() {
+    fun `progressive typewriter subtitle growth coalesces without bursting while distinct sentences fire cleanly`() {
         val coordinator = TextStabilityCoordinator()
         val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }
 
-        // Initial sentence appears -> fires immediately
-        val d1 = coordinator.evaluateZoneObservation(zone, "Watch out", 1500L, false, nowMs = 1000L)
+        // Initial sentence held then committed after settle delay
+        assertNull(coordinator.evaluateZoneObservation(zone, "Watch out", 1500L, false, nowMs = 1000L))
+        val d1 = coordinator.evaluateZoneObservation(zone, "Watch out", 1500L, false, nowMs = 1090L)
         assertNotNull(d1)
 
         // Progressive typing extension 55ms later -> held briefly so partial words don't burst
-        assertNull(coordinator.evaluateZoneObservation(zone, "Watch out behind", 1500L, false, nowMs = 1055L))
-        assertNull(coordinator.evaluateZoneObservation(zone, "Watch out behind you!", 1500L, false, nowMs = 1110L))
+        assertNull(coordinator.evaluateZoneObservation(zone, "Watch out behind", 1500L, false, nowMs = 1145L))
+        assertNull(coordinator.evaluateZoneObservation(zone, "Watch out behind you!", 1500L, false, nowMs = 1200L))
 
         // Once stabilized for >= 110ms -> emits one clean completed sentence
-        val completed = coordinator.evaluateZoneObservation(zone, "Watch out behind you!", 1500L, false, nowMs = 1230L)
+        val completed = coordinator.evaluateZoneObservation(zone, "Watch out behind you!", 1500L, false, nowMs = 1320L)
         assertNotNull(completed)
         assertEquals("Watch out behind you!", completed!!.normalizedText)
 
-        // Completely distinct next sentence -> fires immediately on the first frame (0ms extra delay)
-        val distinct = coordinator.evaluateZoneObservation(zone, "Take cover near the wall!", 1500L, false, nowMs = 1300L)
+        // Completely distinct next sentence -> held for settle delay then commits cleanly
+        assertNull(coordinator.evaluateZoneObservation(zone, "Take cover near the wall!", 1500L, false, nowMs = 1390L))
+        val distinct = coordinator.evaluateZoneObservation(zone, "Take cover near the wall!", 1500L, false, nowMs = 1480L)
         assertNotNull(distinct)
         assertEquals("Take cover near the wall!", distinct!!.normalizedText)
     }
@@ -482,14 +545,18 @@ class OcrAndStabilityTest {
         val enhanced = OcrTextPipeline.buildWhiteSubtitleEnhancedBitmap(brightSky)
         assertNotNull("White subtitle enhancer must isolate bright white strokes over daylight sky", enhanced)
         assertTrue("Expected upscaled width > 260, got ${enhanced!!.width}", enhanced.width > 260)
-        // Verify dark glyph ink exists on white paper
-        var blackPixels = 0
+        // Verify soft anti-aliased dark core glyph ink (0..55 gray) exists on white paper
+        var darkGlyphPixels = 0
         for (y in 0 until enhanced.height step 2) {
             for (x in 0 until enhanced.width step 2) {
-                if (enhanced.getPixel(x, y) == android.graphics.Color.BLACK) blackPixels++
+                val px = enhanced.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r <= 55 && g <= 55 && b <= 55) darkGlyphPixels++
             }
         }
-        assertTrue("Expected isolated dark glyph pixels > 50, got $blackPixels", blackPixels > 50)
+        assertTrue("Expected isolated dark anti-aliased glyph pixels > 50, got $darkGlyphPixels", darkGlyphPixels > 50)
         brightSky.recycle()
         enhanced.recycle()
     }
@@ -1041,6 +1108,68 @@ class OcrAndStabilityTest {
         )
         assertTrue("Expected RDR2 lore glossary in prompt", prompt.systemInstruction.contains("دد آی"))
         assertTrue("Expected Wild West tone directive in prompt", prompt.systemInstruction.contains("Wild West"))
+    }
+
+    @Test
+    fun `anti-flicker guards, suspicious ocr filter, predictive pack window, rockstar tsv and auto-learn blocklist work together`() {
+        // 1. Suspicious OCR token detection & broken hyphen guard
+        assertTrue(OcrTextPipeline.isSuspiciousOcrToken("3r-rup"))
+        assertTrue(OcrTextPipeline.isSuspiciousOcrToken("h0me"))
+        assertTrue(OcrTextPipeline.isSuspiciousOcrToken("haT"))
+        assertTrue(OcrTextPipeline.isSuspiciousOcrToken("xkqz"))
+        assertTrue(OcrTextPipeline.isSuspiciousOcrToken("inter-"))
+        assertFalse(OcrTextPipeline.isSuspiciousOcrToken("don't"))
+        assertFalse(OcrTextPipeline.isSuspiciousOcrToken("well-done"))
+        assertTrue(OcrTextPipeline.hasBrokenHyphenArtifact("Wait 3r-rup there"))
+        assertTrue(OcrTextPipeline.suspiciousTokenRatio("Wait 3r-rup h0me") >= 0.35f)
+        assertNull(OcrTextPipeline.cleanAndFilterOcrText("hello", "English"))
+
+        // 2. Auto-learn blocklist rejects GIST_* and suspicious OCR sources
+        assertTrue(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("GIST_HINT", "راهنما"))
+        assertTrue(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("Wait h0me now", "الان صبر کن"))
+        assertFalse(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("Watch the left door!", "مراقب در سمت چپ باش!"))
+
+        // 3. Rockstar 4-column bilingual corpus TSV parser + 5-line predictive sequential window
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val engine = com.example.engine.SubtitleScriptEngine(scope)
+        val tsv = """
+            TableName	Hash	EnglishText	PersianText
+            PROLOGUE_DLG	0x01	Keep your head down behind the counter!	سرت رو پشت پیشخوان پایین نگه دار!
+            PROLOGUE_DLG	0x02	Wait until the security guard walks past.	صبر کن تا نگهبان رد بشه.
+            HELP_TUT	0x03	Hold R2 carefully to aim your weapon.	برای نشونه‌گیری، R2 رو با دقت نگه دار.
+        """.trimIndent()
+        val state = engine.loadRawScriptForTest("gtav_bilingual_corpus.tsv", tsv)
+        assertEquals(3, state.totalCues)
+        assertEquals(com.example.engine.SubtitleScriptFormat.CSV_TSV, state.format)
+
+        val firstHit = engine.matchOcrText("Keep your head down behind the counter!", ZoneGroup.SUBTITLE)
+        assertNotNull(firstHit)
+        assertTrue(firstHit!!.isInstantPackVerified)
+
+        // Slight OCR typo on next sequential line hits 5-line predictive window instantly
+        assertTrue(engine.peekInstantPackMatch("Wait until the securty guard wa1ks past.", ZoneGroup.SUBTITLE))
+        val predictedHit = engine.matchOcrText("Wait until the securty guard wa1ks past.", ZoneGroup.SUBTITLE)
+        assertNotNull(predictedHit)
+        assertTrue(predictedHit!!.isInstantPackVerified)
+        assertEquals("صبر کن تا نگهبان رد بشه.", predictedHit.cue.translatedText)
+
+        // Auto-learn injection must block GIST_* and broken OCR tokens
+        assertNull(engine.appendAutoLearnedCue("GIST_AUTO", "تست", ZoneGroup.SUBTITLE))
+        assertNull(engine.appendAutoLearnedCue("Broken 3r-rup line", "خط خراب", ZoneGroup.SUBTITLE))
+
+        // 4. TextStabilityCoordinator fade-out shrink guard & trigram jitter suppression
+        val coordinator = TextStabilityCoordinator()
+        val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }
+        assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the warehouse tonight.", 1500L, false, nowMs = 1000L))
+        assertNotNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the warehouse tonight.", 1500L, false, nowMs = 1090L))
+
+        // Fade-out shrink from end must be suppressed
+        assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind", 1500L, false, nowMs = 1200L))
+        assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind", 1500L, false, nowMs = 1350L))
+
+        // Near-duplicate trigram jitter must be suppressed
+        assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the wareh0use tonite.", 1500L, false, nowMs = 1500L))
+        assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the wareh0use tonite.", 1500L, false, nowMs = 1650L))
     }
 }
 

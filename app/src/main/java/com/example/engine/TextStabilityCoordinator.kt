@@ -56,6 +56,8 @@ class TextStabilityCoordinator {
 
     fun getActiveHash(zoneId: Int): String? = zoneStates[zoneId]?.activeContentHash
 
+    fun getActiveText(zoneId: Int): String? = zoneStates[zoneId]?.activeRawText
+
     /**
      * Clears the committed active hash for a single zone (for example when a network/translation
      * error occurred) so the very next OCR frame automatically retries translating it.
@@ -76,7 +78,8 @@ class TextStabilityCoordinator {
         globalTtsEnabled: Boolean,
         nowMs: Long = System.currentTimeMillis(),
         requireConsensus: Boolean = false,
-        debounceMs: Long = 0L
+        debounceMs: Long = DEFAULT_SETTLE_DELAY_MS,
+        isInstantPackVerified: Boolean = false
     ): ZoneStabilityDecision? {
         val state = zoneStates.getOrPut(zone.id) { ZoneTrackState() }
         val clean = filteredText?.trim()?.takeIf { it.isNotEmpty() }
@@ -123,16 +126,44 @@ class TextStabilityCoordinator {
         val prevHash = state.activeContentHash
         val prevCanonical = state.activeCanonicalText
 
-        if (prevHash != null && (prevHash == contentHash ||
-                (prevCanonical != null && isEquivalentText(prevCanonical, canonical)))
-        ) {
-            state.pendingContentHash = null
-            state.pendingCanonicalText = null
-            state.pendingRawText = null
-            state.pendingFirstSeenMs = 0L
-            state.pendingCount = 0
-            // Identical hash or 1-char OCR jitter while still on screen -> keep existing translation locked
-            return null
+        // At high scan rates (15-20 FPS), progressive typewriter/fade-in subtitles grow character-by-character
+        // ("Hello" -> "Hello, how" -> "Hello, how are you?"). Coalesce strict prefix growth briefly (~110ms)
+        // so we emit one clean final sentence instead of 5 partial bursts.
+        val isProgressiveGrowth = prevCanonical != null &&
+            prevCanonical.length >= 4 &&
+            canonical.length > prevCanonical.length &&
+            canonical.startsWith(prevCanonical)
+
+        if (prevHash != null && prevCanonical != null) {
+            // 1. Exact hash or near-identical OCR jitter
+            if (prevHash == contentHash || isEquivalentText(prevCanonical, canonical)) {
+                clearPending(state)
+                return null
+            }
+
+            // 2. Fade-out Shrink Guard: if active subtitle fades out from the end
+            // (activePrefix.length >= 8 && newPrefix.length >= 3 && activePrefix.startsWith(newPrefix)), suppress it.
+            if (prevCanonical.length >= 8 && canonical.length >= 3 && prevCanonical.startsWith(canonical)) {
+                clearPending(state)
+                return null
+            }
+
+            // 3. Anti-Flicker Trigram & Broken-Artifact Jitter Guards (unless exact pack cue verified)
+            if (!isInstantPackVerified) {
+                if (!isProgressiveGrowth) {
+                    val triSim = computeTrigramDice(prevCanonical, canonical)
+                    if (triSim >= JITTER_TRIGRAM_SUPPRESS_THRESHOLD) {
+                        clearPending(state)
+                        return null
+                    }
+                }
+                if (OcrTextPipeline.hasBrokenHyphenArtifact(clean) &&
+                    computeSimilarity(prevCanonical, canonical) >= BROKEN_ARTIFACT_SIM_THRESHOLD
+                ) {
+                    clearPending(state)
+                    return null
+                }
+            }
         }
 
         val clampedDebounce = debounceMs.coerceIn(0L, 2000L)
@@ -141,16 +172,22 @@ class TextStabilityCoordinator {
             canonical.length <= 5 &&
             !canonical.contains(' ')
 
-        // At high scan rates (15-20 FPS), progressive typewriter/fade-in subtitles grow character-by-character
-        // ("Hello" -> "Hello, how" -> "Hello, how are you?"). Coalesce strict prefix growth briefly (~110ms)
-        // so we emit one clean final sentence instead of 5 partial bursts, while distinct new sentences fire immediately.
-        val isProgressiveGrowth = prevCanonical != null &&
-            prevCanonical.length >= 4 &&
-            canonical.length > prevCanonical.length &&
-            canonical.startsWith(prevCanonical)
-
-        val effectiveDebounce = if (isProgressiveGrowth) maxOf(clampedDebounce, 110L) else clampedDebounce
-        val needsBuffering = requireConsensus || effectiveDebounce > 0L || isTinyFragmentOverLongActive
+        // Hold-Until-Verified Stabilization:
+        // NEVER trust OCR confidence == 1.0 to skip stabilization.
+        // ONLY allow 0ms instant commit when `isInstantPackVerified == true`.
+        val baseSettleMs = if (isInstantPackVerified) {
+            0L
+        } else {
+            maxOf(clampedDebounce, MIN_HOLD_SETTLE_MS)
+        }
+        val effectiveDebounce = if (isInstantPackVerified) {
+            0L
+        } else if (isProgressiveGrowth) {
+            maxOf(baseSettleMs, 110L)
+        } else {
+            baseSettleMs
+        }
+        val needsBuffering = !isInstantPackVerified && (requireConsensus || effectiveDebounce > 0L || isTinyFragmentOverLongActive)
 
         val committedRaw: String
         val committedCanonical: String
@@ -200,11 +237,7 @@ class TextStabilityCoordinator {
             committedHash = contentHash
         }
 
-        state.pendingContentHash = null
-        state.pendingCanonicalText = null
-        state.pendingRawText = null
-        state.pendingFirstSeenMs = 0L
-        state.pendingCount = 0
+        clearPending(state)
         state.activeContentHash = committedHash
         state.activeCanonicalText = committedCanonical
         state.activeRawText = committedRaw
@@ -228,6 +261,14 @@ class TextStabilityCoordinator {
         )
     }
 
+    private fun clearPending(state: ZoneTrackState) {
+        state.pendingContentHash = null
+        state.pendingCanonicalText = null
+        state.pendingRawText = null
+        state.pendingFirstSeenMs = 0L
+        state.pendingCount = 0
+    }
+
     fun resetAll() {
         zoneStates.clear()
         isFrameBusy.set(false)
@@ -236,6 +277,12 @@ class TextStabilityCoordinator {
     fun nextManualSequence(): Long = sequenceGenerator.getAndIncrement()
 
     companion object {
+        const val MIN_HOLD_SETTLE_MS = 60L
+        const val DEFAULT_SETTLE_DELAY_MS = 80L
+        const val MAX_HOLD_SETTLE_MS = 95L
+        const val JITTER_TRIGRAM_SUPPRESS_THRESHOLD = 0.65f
+        const val BROKEN_ARTIFACT_SIM_THRESHOLD = 0.40f
+
         fun canonicalizeForComparison(text: String): String {
             return text.lowercase()
                 .replace(Regex("[^\\p{L}\\p{Nd}\\s']"), " ")
@@ -256,12 +303,45 @@ class TextStabilityCoordinator {
             return canonical.replace(Regex("^[qo0cx]\\s+(?=[a-z0-9]{3,})"), "").trim()
         }
 
+        fun computeTrigramDice(a: String, b: String): Float {
+            if (a.length < 3 || b.length < 3) return 0f
+            return SubtitleScriptEngine.computeTrigramDice(a, b)
+        }
+
+        /**
+         * Computes `max(wordScore, trigramDice * 0.92f)` for strings >= 10 chars so 1-2 char OCR jitter
+         * or merged words (`hatkid` vs `That kid`, `litie` vs `little`) score > 0.80 and never re-trigger translation.
+         */
+        fun computeSimilarity(a: String, b: String): Float {
+            val normA = stripLeadingSingleCharNoise(a)
+            val normB = stripLeadingSingleCharNoise(b)
+            if (normA == normB && normA.isNotEmpty()) return 1f
+            if (normA.isEmpty() || normB.isEmpty()) return 0f
+
+            val wordsA = normA.split(' ').filter { it.isNotEmpty() }.toSet()
+            val wordsB = normB.split(' ').filter { it.isNotEmpty() }.toSet()
+            val commonWords = wordsA.count { it in wordsB }
+            val unionWords = wordsA.size + wordsB.size - commonWords
+            val wordScore = if (unionWords > 0) commonWords.toFloat() / unionWords.toFloat() else 0f
+
+            return if (maxOf(normA.length, normB.length) >= 10) {
+                val tri = computeTrigramDice(normA, normB)
+                maxOf(wordScore, tri * 0.92f)
+            } else {
+                wordScore
+            }
+        }
+
         fun isEquivalentText(a: String, b: String): Boolean {
             if (a == b) return true
             if (a.isEmpty() || b.isEmpty()) return false
             val normA = stripLeadingSingleCharNoise(a)
             val normB = stripLeadingSingleCharNoise(b)
             if (normA == normB && normA.isNotEmpty()) return true
+            if (maxOf(normA.length, normB.length) >= 10) {
+                val sim = computeSimilarity(normA, normB)
+                if (sim >= 0.80f) return true
+            }
             val maxLen = maxOf(normA.length, normB.length)
             if (kotlin.math.abs(normA.length - normB.length) > 3) return false
             // Tolerate small 1-character OCR flicker on labels/sentences >= 5 chars

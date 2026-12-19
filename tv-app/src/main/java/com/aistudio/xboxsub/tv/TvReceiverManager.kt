@@ -20,6 +20,7 @@ object TvReceiverManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchdogJob: Job? = null
+    private var persistJob: Job? = null
     private var prefsStore: TvPreferencesStore? = null
 
     private val _groupConfigs = MutableStateFlow(
@@ -48,6 +49,12 @@ object TvReceiverManager {
     private val _themePreset = MutableStateFlow(TvThemePreset.XBOX_NEON)
     val themePreset: StateFlow<TvThemePreset> = _themePreset.asStateFlow()
 
+    private val _gameProfiles = MutableStateFlow<List<TvGameProfile>>(TvGameProfile.builtInProfiles())
+    val gameProfiles: StateFlow<List<TvGameProfile>> = _gameProfiles.asStateFlow()
+
+    private val _activeProfileId = MutableStateFlow<String?>(null)
+    val activeProfileId: StateFlow<String?> = _activeProfileId.asStateFlow()
+
     private val lastSequenceByGroup = ConcurrentHashMap<TvGroupType, Long>()
     private val effectiveExpiryByGroup = ConcurrentHashMap<TvGroupType, Long>()
 
@@ -58,9 +65,14 @@ object TvReceiverManager {
     @Synchronized
     fun initStore(context: Context) {
         if (prefsStore == null) {
-            prefsStore = TvPreferencesStore(context.applicationContext)
-            _groupConfigs.value = prefsStore!!.loadAllGroupConfigs()
-            _themePreset.value = prefsStore!!.getThemePreset()
+            val store = TvPreferencesStore(context.applicationContext)
+            prefsStore = store
+            _groupConfigs.value = store.loadAllGroupConfigs()
+            _themePreset.value = store.getThemePreset()
+            val loadedProfiles = store.loadGameProfiles()
+            _gameProfiles.value = loadedProfiles
+            val savedActive = store.getActiveProfileId()
+            _activeProfileId.value = savedActive?.takeIf { id -> loadedProfiles.any { it.id == id } }
         }
     }
 
@@ -93,7 +105,9 @@ object TvReceiverManager {
         if (watchdogJob?.isActive == true) return
         watchdogJob = scope.launch {
             while (isActive) {
-                delay(1000L)
+                val hasActiveWork = _activeSubtitles.value.isNotEmpty() ||
+                    _connectionState.value == TvConnectionState.CONNECTED
+                delay(if (hasActiveWork) 1_000L else 5_000L)
                 val now = System.currentTimeMillis()
                 // 1. Check heartbeat disconnection (>25 seconds) - keep TV server ACTIVE/LISTENING unless manually stopped
                 val lastHb = _lastHeartbeatMs.value
@@ -133,6 +147,7 @@ object TvReceiverManager {
     fun updateGroupConfig(
         group: TvGroupType,
         persist: Boolean = true,
+        debouncePersist: Boolean = false,
         isLocalUserEdit: Boolean = true,
         transform: (TvGroupStyleConfig) -> TvGroupStyleConfig
     ) {
@@ -140,24 +155,34 @@ object TvReceiverManager {
         val current = updated[group] ?: TvGroupStyleConfig.defaultFor(group)
         updated[group] = transform(current)
         _groupConfigs.value = updated
-        if (persist) {
-            prefsStore?.saveAllGroupConfigs(updated)
-            if (isLocalUserEdit) {
-                prefsStore?.setHasLocalStyleCustomization(true)
-            }
+        if (debouncePersist) {
+            scheduleDebouncedSave(updated, markLocalCustomization = isLocalUserEdit)
+        } else if (persist) {
+            persistJob?.cancel()
+            prefsStore?.saveAllGroupConfigs(updated, markLocalCustomization = if (isLocalUserEdit) true else null)
+        }
+    }
+
+    private fun scheduleDebouncedSave(
+        snapshot: Map<TvGroupType, TvGroupStyleConfig>,
+        markLocalCustomization: Boolean
+    ) {
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(180L)
+            prefsStore?.saveAllGroupConfigs(snapshot, markLocalCustomization = if (markLocalCustomization) true else null)
         }
     }
 
     fun saveAllConfigs(markLocalCustomization: Boolean = true): Boolean {
+        persistJob?.cancel()
         val store = prefsStore ?: return false
-        store.saveAllGroupConfigs(_groupConfigs.value)
-        if (markLocalCustomization) {
-            store.setHasLocalStyleCustomization(true)
-        }
+        store.saveAllGroupConfigs(_groupConfigs.value, markLocalCustomization = if (markLocalCustomization) true else null)
         return true
     }
 
     fun resetGroup(group: TvGroupType) {
+        persistJob?.cancel()
         val updated = _groupConfigs.value.toMutableMap()
         updated[group] = TvGroupStyleConfig.defaultFor(group)
         _groupConfigs.value = updated
@@ -165,17 +190,125 @@ object TvReceiverManager {
     }
 
     fun resetAllGroups() {
+        persistJob?.cancel()
         val def = TvGroupType.entries.associateWith { TvGroupStyleConfig.defaultFor(it) }
         _groupConfigs.value = def
-        prefsStore?.saveAllGroupConfigs(def)
-        prefsStore?.setHasLocalStyleCustomization(false)
+        prefsStore?.saveAllGroupConfigs(def, markLocalCustomization = false)
     }
 
     fun applyLayoutPreset(preset: TvLayoutPreset) {
+        persistJob?.cancel()
         val next = preset.buildConfigs(_groupConfigs.value)
         _groupConfigs.value = next
-        prefsStore?.saveAllGroupConfigs(next)
-        prefsStore?.setHasLocalStyleCustomization(true)
+        prefsStore?.saveAllGroupConfigs(next, markLocalCustomization = true)
+    }
+
+    // --- Per-Game TV Profiles (Save / Restore / Update / Rename / Delete) ---
+
+    fun getActiveProfile(): TvGameProfile? {
+        val activeId = _activeProfileId.value ?: return null
+        return _gameProfiles.value.firstOrNull { it.id == activeId }
+    }
+
+    fun saveCurrentAsProfile(
+        name: String,
+        note: String = "",
+        pin: Boolean = false
+    ): TvGameProfile? {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return null
+        val id = "tv_prof_${System.currentTimeMillis()}_${cleanName.hashCode().ushr(16)}"
+        val snapshot = _groupConfigs.value.mapValues { (_, cfg) -> cfg.copy() }
+        val profile = TvGameProfile(
+            id = id,
+            name = cleanName,
+            note = note.trim(),
+            isBuiltIn = false,
+            isPinned = pin,
+            themePreset = _themePreset.value,
+            groups = snapshot,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val nextList = listOf(profile) + _gameProfiles.value
+        _gameProfiles.value = nextList
+        _activeProfileId.value = profile.id
+        prefsStore?.saveGameProfiles(nextList, activeProfileId = profile.id)
+        saveAllConfigs(markLocalCustomization = true)
+        return profile
+    }
+
+    fun updateProfileWithCurrentSettings(profileId: String): TvGameProfile? {
+        val currentList = _gameProfiles.value
+        val existing = currentList.firstOrNull { it.id == profileId } ?: return null
+        val snapshot = _groupConfigs.value.mapValues { (_, cfg) -> cfg.copy() }
+        // If user updates a built-in profile, clone it into a custom profile or update in place?
+        // Update in place preserves built-in IDs while allowing users to keep their favorite tuning per game;
+        // built-in profiles stay marked as isBuiltIn=true so they cannot be accidentally deleted.
+        val updated = existing.copy(
+            themePreset = _themePreset.value,
+            groups = snapshot,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val nextList = currentList.map { if (it.id == profileId) updated else it }
+        _gameProfiles.value = nextList
+        _activeProfileId.value = updated.id
+        prefsStore?.saveGameProfiles(nextList, activeProfileId = updated.id)
+        saveAllConfigs(markLocalCustomization = true)
+        return updated
+    }
+
+    fun applyProfile(profileId: String, includeTheme: Boolean = true): TvGameProfile? {
+        val profile = _gameProfiles.value.firstOrNull { it.id == profileId } ?: return null
+        persistJob?.cancel()
+        val restored = TvGroupType.entries.associateWith { g ->
+            profile.groups[g]?.copy() ?: TvGroupStyleConfig.defaultFor(g)
+        }
+        _groupConfigs.value = restored
+        if (includeTheme) {
+            _themePreset.value = profile.themePreset
+            prefsStore?.setThemePreset(profile.themePreset)
+        }
+        _activeProfileId.value = profile.id
+        prefsStore?.setActiveProfileId(profile.id)
+        prefsStore?.saveAllGroupConfigs(restored, markLocalCustomization = true)
+        return profile
+    }
+
+    fun restoreActiveProfile(): TvGameProfile? {
+        val activeId = _activeProfileId.value ?: return null
+        return applyProfile(activeId, includeTheme = true)
+    }
+
+    fun renameProfile(profileId: String, newName: String, newNote: String? = null): Boolean {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return false
+        val currentList = _gameProfiles.value
+        val target = currentList.firstOrNull { it.id == profileId } ?: return false
+        if (target.isBuiltIn) return false
+        val nextList = currentList.map { p ->
+            if (p.id == profileId) {
+                p.copy(
+                    name = cleanName,
+                    note = newNote?.trim() ?: p.note,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            } else p
+        }
+        _gameProfiles.value = nextList
+        prefsStore?.saveGameProfiles(nextList)
+        return true
+    }
+
+    fun deleteProfile(profileId: String): Boolean {
+        val currentList = _gameProfiles.value
+        val target = currentList.firstOrNull { it.id == profileId } ?: return false
+        if (target.isBuiltIn) return false
+        val nextList = currentList.filterNot { it.id == profileId }
+        _gameProfiles.value = nextList
+        val nextActive = if (_activeProfileId.value == profileId) null else _activeProfileId.value
+        _activeProfileId.value = nextActive
+        prefsStore?.saveGameProfiles(nextList, activeProfileId = nextActive ?: "")
+        return true
     }
 
     fun recordHeartbeat(nowMs: Long = System.currentTimeMillis()): JSONObject {
@@ -371,7 +504,9 @@ object TvReceiverManager {
     }
 
     fun resetStateForTest() {
+        persistJob?.cancel()
         prefsStore?.setHasLocalStyleCustomization(false)
+        prefsStore?.setActiveProfileId(null)
         prefsStore = null
         lastSequenceByGroup.clear()
         effectiveExpiryByGroup.clear()
@@ -382,6 +517,8 @@ object TvReceiverManager {
         _isOverlayServiceRunning.value = false
         _overlayStatusMessage.value = null
         _themePreset.value = TvThemePreset.XBOX_NEON
+        _gameProfiles.value = TvGameProfile.builtInProfiles()
+        _activeProfileId.value = null
         _groupConfigs.value = TvGroupType.entries.associateWith { TvGroupStyleConfig.defaultFor(it) }
     }
 
