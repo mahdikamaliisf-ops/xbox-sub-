@@ -7,7 +7,7 @@
       "title": "GTA V",
       "titleFa": "جی‌تی‌ای ۵ (لوس سانتوس)",
       "downloadUrl": "dist/gtav_farsi_default.zip",
-      "cueCount": 399,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های مایکل، فرانکلین و ترور + منوها، تنظیمات، راهنمای کلیدها و پیامک‌های گوشی"
     },
@@ -16,7 +16,7 @@
       "title": "GTA IV",
       "titleFa": "جی‌تی‌ای ۴ (لیبرتی سیتی)",
       "downloadUrl": "dist/gta_iv_farsi.zip",
-      "cueCount": 152,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های نیکو و رومن + پیامک‌ها، منوها و راهنمای لیبرتی سیتی"
     },
@@ -25,7 +25,7 @@
       "title": "Red Dead Redemption 2",
       "titleFa": "رد دد ردمپشن ۲ (کامل با نامه‌ها و جانبی)",
       "downloadUrl": "dist/rdr2_farsi.zip",
-      "cueCount": 236,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های آرتور و دارودسته، مأموریت‌های جانبی، نامه‌ها، دفترچه خاطرات، منوها و کنترل اسب"
     },
@@ -34,7 +34,7 @@
       "title": "Tomb Raider (2013)",
       "titleFa": "تامب رایدر ۲۰۱۳ (جزیره یاماتای)",
       "downloadUrl": "dist/tomb_raider_2013.zip",
-      "cueCount": 108,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های لارا و راث + دفترچه‌ها، اسناد یاماتای، منوها و راهنمای بقا"
     },
@@ -43,7 +43,7 @@
       "title": "Rise of the Tomb Raider",
       "titleFa": "رایز آو د تامب رایدر (سیبری و کیتژ)",
       "downloadUrl": "dist/rise_tomb_raider.zip",
-      "cueCount": 92,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های لارا و جیکوب + اسناد کیتژ، سنگ‌نوشته‌ها، منوها و مأموریت‌های جانبی"
     },
@@ -52,7 +52,7 @@
       "title": "Shadow of the Tomb Raider",
       "titleFa": "شدو آو د تامب رایدر (پایتیتی و پرو)",
       "downloadUrl": "dist/shadow_tomb_raider.zip",
-      "cueCount": 87,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های لارا، جونا و اونوراتو + کُدکس‌های مایا، منوها و راهنمای مقبره‌ها"
     },
@@ -61,7 +61,7 @@
       "title": "Resident Evil 7: Biohazard",
       "titleFa": "رزیدنت اویل ۷: بایوهازارد",
       "downloadUrl": "dist/re7_biohazard.zip",
-      "cueCount": 128,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های ایتن، میا و خانواده بیکر + پرونده‌ها، معماها، منوها و راهنمای بقا"
     },
@@ -70,7 +70,7 @@
       "title": "Resident Evil Village",
       "titleFa": "رزیدنت اویل ویلیج (۸)",
       "downloadUrl": "dist/re8_village.zip",
-      "cueCount": 124,
+      "cueCount": 0,
       "sizeMb": 0.01,
       "descriptionFa": "دیالوگ‌های ایتن، کریس، دوک و لردها + پرونده‌های قلعه، منوها و راهنمای ساخت‌وساز"
     }
