@@ -38,15 +38,67 @@ object SpeakerColorFormatter {
 
     private const val CHOICE_BADGE_COLOR = 0xFF00E5FFL
 
+    private val SPEAKER_COLORS: Map<String, Long> = mapOf(
+        // GTA V & IV
+        "مایکل" to 0xFF38BDF8, "Michael" to 0xFF38BDF8,
+        "فرانکلین" to 0xFF22C55E, "Franklin" to 0xFF22C55E,
+        "ترور" to 0xFFFF6D00, "Trevor" to 0xFFFF6D00,
+        "لستر" to 0xFFC084FC, "Lester" to 0xFFC084FC,
+        "لامار" to 0xFFFACC15, "Lamar" to 0xFFFACC15,
+        "آماندا" to 0xFFF472B6, "Amanda" to 0xFFF472B6,
+        "نیکو" to 0xFF38BDF8, "Niko" to 0xFF38BDF8,
+        "رومن" to 0xFFFACC15, "Roman" to 0xFFFACC15,
+        "بروسی" to 0xFFFF6D00, "Brucie" to 0xFFFF6D00,
+        "دیمیتری" to 0xFFEF4444, "Dimitri" to 0xFFEF4444,
+        "لیتل جیکوب" to 0xFF22C55E, "Little Jacob" to 0xFF22C55E,
+        // RDR2
+        "آرتور" to 0xFFFFB300, "Arthur" to 0xFFFFB300,
+        "داچ" to 0xFFEF4444, "Dutch" to 0xFFEF4444,
+        "جان" to 0xFF38BDF8, "John" to 0xFF38BDF8,
+        "سیدی" to 0xFFF472B6, "Sadie" to 0xFFF472B6,
+        "هوزیا" to 0xFFA3E635, "Hosea" to 0xFFA3E635,
+        "مایکا" to 0xFFFF6D00, "Micah" to 0xFFFF6D00,
+        "چارلز" to 0xFF2DD4BF, "Charles" to 0xFF2DD4BF,
+        // Tomb Raider
+        "لارا" to 0xFF38BDF8, "Lara" to 0xFF38BDF8,
+        "راث" to 0xFFFFB300, "Roth" to 0xFFFFB300,
+        "سم" to 0xFFF472B6, "Sam" to 0xFFF472B6,
+        "جونا" to 0xFF22C55E, "Jonah" to 0xFF22C55E,
+        "ماتیاس" to 0xFFEF4444, "Mathias" to 0xFFEF4444,
+        "جیکوب" to 0xFFFFB300, "Jacob" to 0xFFFFB300,
+        "کنستانتین" to 0xFFEF4444, "Konstantin" to 0xFFEF4444,
+        "آنا" to 0xFFC084FC, "Ana" to 0xFFC084FC,
+        "اونوراتو" to 0xFFFFB300, "Unuratu" to 0xFFFFB300,
+        "دومینگز" to 0xFFEF4444, "Dominguez" to 0xFFEF4444,
+        "اتزلی" to 0xFF2DD4BF, "Etzli" to 0xFF2DD4BF,
+        // Resident Evil
+        "ایتن" to 0xFF38BDF8, "Ethan" to 0xFF38BDF8,
+        "میا" to 0xFFF472B6, "Mia" to 0xFFF472B6,
+        "جک" to 0xFFEF4444, "Jack" to 0xFFEF4444,
+        "مارگریت" to 0xFFFFB300, "Marguerite" to 0xFFFFB300,
+        "لوکاس" to 0xFFA3E635, "Lucas" to 0xFFA3E635,
+        "زویی" to 0xFF2DD4BF, "Zoe" to 0xFF2DD4BF,
+        "اولین" to 0xFFC084FC, "Eveline" to 0xFFC084FC,
+        "کریس" to 0xFF22C55E, "Chris" to 0xFF22C55E,
+        "دوک" to 0xFFFFB300, "Duke" to 0xFFFFB300,
+        "دیمیترسکو" to 0xFFEF4444, "Dimitrescu" to 0xFFEF4444,
+        "هایزنبرگ" to 0xFFFF6D00, "Heisenberg" to 0xFFFF6D00,
+        "میراندا" to 0xFFC084FC, "Miranda" to 0xFFC084FC,
+        // Other classics
+        "کریتوس" to 0xFFEF4444, "آترئوس" to 0xFF38BDF8,
+        "گرالت" to 0xFFFACC15, "جانی" to 0xFFFF6D00,
+        "الی" to 0xFF22C55E, "جوئل" to 0xFFFFB300,
+        "مستر چیف" to 0xFF22C55E, "کورتانا" to 0xFF00E5FF
+    )
+
     /**
-     * Resolves a signature ARGB color for a speaker name using GameLibraryCatalog's
-     * per-game character colors with a deterministic vibrant fallback for other characters.
+     * Resolves a signature ARGB color for a speaker name with a deterministic vibrant fallback.
      */
     fun resolveSpeakerColorHex(speakerName: String): Long {
         val clean = speakerName.trim()
-        GameLibraryCatalog.GLOBAL_SPEAKER_COLORS[clean]?.let { return it }
+        SPEAKER_COLORS[clean]?.let { return it }
         val lower = clean.lowercase()
-        GameLibraryCatalog.GLOBAL_SPEAKER_COLORS.entries.firstOrNull { (k, _) ->
+        SPEAKER_COLORS.entries.firstOrNull { (k, _) ->
             k.equals(clean, ignoreCase = true) || lower.contains(k.lowercase())
         }?.let { return it.value }
         val idx = abs(clean.hashCode()) % FALLBACK_PALETTE.size

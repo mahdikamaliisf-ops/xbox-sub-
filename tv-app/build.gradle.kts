@@ -11,8 +11,8 @@ android {
         applicationId = "com.aistudio.xboxsub.tv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 7
-        versionName = "2.5.0"
+        versionCode = 8
+        versionName = "2.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -64,17 +64,17 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
-    implementation(libs.androidx.compose.material.icons.extended)
+    // implementation(libs.androidx.compose.material.icons.extended) // removed ~15MB bloat; replaced by TvIcons
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
+    // implementation(libs.androidx.compose.ui.tooling.preview) // unused on TV runtime
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    // implementation(libs.androidx.lifecycle.viewmodel.compose) // unused on TV runtime
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
-    implementation(libs.okhttp)
+    // implementation(libs.okhttp) // unused; TvHttpServer uses lightweight java.net.ServerSocket
 
     testImplementation(libs.junit)
     testImplementation(libs.androidx.core)

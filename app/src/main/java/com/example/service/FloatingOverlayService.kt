@@ -57,6 +57,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class OverlayXsubItem(
+    val gameId: String,
+    val gameName: String,
+    val cueCount: Int
+)
+
 data class OverlayUiPayload(
     val zones: List<ZoneConfig> = ZoneConfig.defaults(),
     val settings: AppSettingsState = AppSettingsState(),
@@ -66,7 +72,10 @@ data class OverlayUiPayload(
     val isScreenCapturing: Boolean = false,
     val isLiveOcrRunning: Boolean = false,
     val gameProfiles: List<GameZoneProfile> = GameZoneProfile.builtInPresets(),
-    val activeGameProfileId: String = GameZoneProfile.ID_STANDARD
+    val activeGameProfileId: String = GameZoneProfile.ID_STANDARD,
+    val isXsubModeEnabled: Boolean = false,
+    val activeXsubGameId: String = "",
+    val xsubDocuments: List<OverlayXsubItem> = emptyList()
 )
 
 object OverlayBridge {
@@ -81,6 +90,8 @@ object OverlayBridge {
     var onTogglePhoneBox: ((Boolean) -> Unit)? = null
     var onToggleTts: ((Boolean) -> Unit)? = null
     var onToggleLiveScan: (() -> Unit)? = null
+    var onToggleXsubMode: ((Boolean) -> Unit)? = null
+    var onSelectXsubGame: ((String) -> Unit)? = null
     var onPhoneBoxMoved: ((Float, Float) -> Unit)? = null
     var onSelectGameProfile: ((String) -> Unit)? = null
     var onSaveCurrentProfileQuick: (() -> Unit)? = null
@@ -746,6 +757,99 @@ class FloatingOverlayService : Service() {
             ).apply { bottomMargin = (8 * dp).toInt() }
         )
 
+        // XSUB Strict Offline Mode Switch & Game Chip Switcher
+        val xsubCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(if (data.isXsubModeEnabled) Color.parseColor("#112D24") else Color.parseColor("#162033"))
+                cornerRadius = 12 * dp
+                setStroke(
+                    (1.2f * dp).toInt().coerceAtLeast(1),
+                    if (data.isXsubModeEnabled) Color.parseColor("#00D26A") else Color.parseColor("#334155")
+                )
+            }
+        }
+        @SuppressLint("UseSwitchCompatOrMaterialCode")
+        val xsubSw = Switch(this).apply {
+            text = "حالت آفلاین XSUB (مترجم خاموش)"
+            isChecked = data.isXsubModeEnabled
+            setTextColor(if (data.isXsubModeEnabled) Color.parseColor("#6EE7B7") else Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+            typeface = Typeface.DEFAULT_BOLD
+            minimumHeight = (48 * dp).toInt()
+            setOnCheckedChangeListener { _, checked ->
+                OverlayBridge.onToggleXsubMode?.invoke(checked)
+            }
+        }
+        xsubCard.addView(xsubSw)
+
+        val xsubStatus = TextView(this).apply {
+            val activeDoc = data.xsubDocuments.firstOrNull { it.gameId == data.activeXsubGameId }
+            text = when {
+                data.isXsubModeEnabled && activeDoc != null ->
+                    "● آفلاین XSUB فعال • مترجم خاموش • ${activeDoc.gameName} (${activeDoc.cueCount} خط)"
+                data.isXsubModeEnabled ->
+                    "● آفلاین XSUB فعال • مترجم خاموش (هیچ فایلی انتخاب نشده)"
+                data.xsubDocuments.isNotEmpty() ->
+                    "○ مترجم زنده فعال • ${data.xsubDocuments.size} فایل XSUB آماده است"
+                else ->
+                    "○ هنوز فایل XSUB یا TSV در کتابخانه نیست"
+            }
+            setTextColor(if (data.isXsubModeEnabled) Color.parseColor("#6EE7B7") else Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, 0, 0, if (data.xsubDocuments.isNotEmpty()) (6 * dp).toInt() else 0)
+        }
+        xsubCard.addView(xsubStatus)
+
+        if (data.xsubDocuments.isNotEmpty()) {
+            val xsubScroll = android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+            }
+            val xsubRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            data.xsubDocuments.forEach { doc ->
+                val selected = data.activeXsubGameId == doc.gameId && data.isXsubModeEnabled
+                val chip = TextView(this).apply {
+                    text = if (selected) "✓ ${doc.gameName}" else doc.gameName
+                    setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    gravity = Gravity.CENTER
+                    minHeight = (40 * dp).toInt()
+                    setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+                    background = GradientDrawable().apply {
+                        setColor(if (selected) Color.parseColor("#00D26A") else Color.parseColor("#243047"))
+                        cornerRadius = 18 * dp
+                        setStroke(
+                            (1 * dp).toInt().coerceAtLeast(1),
+                            if (selected) Color.WHITE else Color.parseColor("#475569")
+                        )
+                    }
+                    setOnClickListener {
+                        OverlayBridge.onSelectXsubGame?.invoke(doc.gameId)
+                    }
+                }
+                xsubRow.addView(
+                    chip,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = (6 * dp).toInt() }
+                )
+            }
+            xsubScroll.addView(xsubRow)
+            xsubCard.addView(xsubScroll)
+        }
+        container.addView(
+            xsubCard,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * dp).toInt() }
+        )
+
         // Game Profiles Section (switches Phone OCR zones + TV overlay boxes together)
         if (data.gameProfiles.isNotEmpty()) {
             val profileTitle = TextView(this).apply {
@@ -765,15 +869,14 @@ class FloatingOverlayService : Service() {
             }
             data.gameProfiles.forEach { profile ->
                 val isSelected = profile.id == data.activeGameProfileId
-                val baseLabel = if (profile.hasLinkedPack) "📦 ${profile.name}" else profile.name
                 val chip = TextView(this).apply {
-                    text = if (isSelected) "✓ $baseLabel" else baseLabel
+                    text = if (isSelected) "✓ ${profile.name}" else profile.name
                     setTextColor(if (isSelected) Color.BLACK else Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
                     background = GradientDrawable().apply {
-                        setColor(if (isSelected) Color.parseColor("#00D26A") else Color.parseColor("#243047"))
+                        setColor(if (isSelected) Color.parseColor("#00E5FF") else Color.parseColor("#243047"))
                         cornerRadius = 18 * dp
                         setStroke(
                             (1 * dp).toInt().coerceAtLeast(1),
@@ -800,17 +903,6 @@ class FloatingOverlayService : Service() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = (6 * dp).toInt() }
             )
-
-            val activeProfile = data.gameProfiles.firstOrNull { it.id == data.activeGameProfileId }
-            if (activeProfile != null && activeProfile.hasLinkedPack) {
-                val packHint = TextView(this).apply {
-                    text = "📦 پوشه مخزن فعال: ${activeProfile.name} • ${activeProfile.packTranslationPolicy.shortTitleFa}"
-                    setTextColor(Color.parseColor("#6EE7B7"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    setPadding(0, 0, 0, (6 * dp).toInt())
-                }
-                container.addView(packHint)
-            }
 
             val saveProfileBtn = Button(this).apply {
                 text = "ذخیره کادرهای فعلی به‌عنوان پروفایل جدید +"

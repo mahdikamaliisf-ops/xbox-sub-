@@ -77,13 +77,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.engine.GameSubtitlePackSummary
-import com.example.engine.SubtitleScriptUiState
-import com.example.engine.SubtitleSyncMode
+import com.example.engine.XsubDocumentSummary
+import com.example.engine.XsubEngineUiState
 import com.example.engine.XboxAccountSessionState
 import com.example.engine.XboxAuthStatus
 import com.example.model.GameZoneProfile
-import com.example.model.PackTranslationPolicy
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalXboxThemeColors
@@ -139,19 +137,11 @@ fun GameProfilesBar(
                     Spacer(modifier = Modifier.width(4.dp))
                 }
                 Text(
-                    text = if (profile.hasLinkedPack) "📦 ${profile.name}" else profile.name,
+                    text = profile.name,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) palette.accent else palette.textPrimary
                 )
-                if (selected && profile.hasLinkedPack) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "(${profile.packTranslationPolicy.shortTitleFa})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondary
-                    )
-                }
                 if (!profile.isBuiltIn) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
@@ -233,31 +223,20 @@ fun GameProfilesBar(
 }
 
 /**
- * Experimental Stage 5 Card: Console Ready-Made Subtitle Pack Import (ZIP, RAR & ALL formats)
- * with isolated per-game folders, auto-linked profiles, and 3-way Pack Translation Policy.
+ * Pure `.xsub` / `.tsv` Offline Bilingual Library Card.
+ * Replaces the legacy ZIP/RAR/store/auto-learn card with a minimal, high-clarity control panel.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SubtitleScriptExperimentalCard(
-    state: SubtitleScriptUiState,
-    installedPacks: List<GameSubtitlePackSummary> = emptyList(),
-    activeProfile: GameZoneProfile? = null,
-    isImportingPack: Boolean = false,
+fun XsubControlCard(
+    state: XsubEngineUiState,
+    documents: List<XsubDocumentSummary>,
+    isXsubModeEnabled: Boolean,
+    activeGameId: String,
+    isImporting: Boolean,
+    onToggleXsubMode: (Boolean) -> Unit,
+    onSelectGame: (String) -> Unit,
     onImportUri: (Uri) -> Unit,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSelectPackPolicy: (profileId: String, policy: PackTranslationPolicy) -> Unit = { _, _ -> },
-    onActivatePack: (packId: String) -> Unit = {},
-    onDeletePack: (packId: String) -> Unit = {},
-    onOpenFileEditor: () -> Unit = {},
-    onOpenStoreTab: () -> Unit = {},
-    autoLearnEnabled: Boolean = true,
-    onToggleAutoLearn: (Boolean) -> Unit = {},
-    onRestoreDefaultGtaV: () -> Unit = {},
-    onStartTimed: () -> Unit,
-    onPauseTimed: () -> Unit,
-    onStopTimed: () -> Unit,
-    onNudgeOffsetMs: (Long) -> Unit,
-    onClear: () -> Unit
+    onOpenLibrary: (initialTab: Int) -> Unit
 ) {
     val palette = LocalXboxThemeColors.current
     val filePicker = rememberLauncherForActivityResult(
@@ -267,14 +246,77 @@ fun SubtitleScriptExperimentalCard(
     }
 
     SettingsSectionCard(
-        title = "مخزن زیرنویس بازی (ZIP / RAR / تمام فرمت‌ها)",
-        subtitle = "ساخت خودکار پوشه و پروفایل جدا برای هر بازی • پشتیبانی از ZIP • RAR • SRT • ASS • VTT • JSON • CSV • XML • PO • TXT"
+        title = "ترجمه آفلاین XSUB (.xsub / .tsv)",
+        subtitle = "فقط فایل‌های متنی دوزبانه • بدون نیاز به مترجم زنده در حالت فعال"
     ) {
-        Text(
-            text = "فایل ZIP یا RAR (یا فایل زیرنویس تکی) بازی را وارد کنید تا برنامه خودش تمام بخش‌ها (دیالوگ، راهنما، هدف/گوشی) را دسته‌بندی کند، یک پوشه و پروفایل اختصاصی برای همان بازی بسازد و با انتخاب آن پروفایل مستقیماً از مخزن فارسی بازی بخواند.",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassSurface(
+                    cornerRadius = 12.dp,
+                    accentTint = if (isXsubModeEnabled) palette.accent else null,
+                    borderColor = if (isXsubModeEnabled) palette.accent else palette.border,
+                    fillAlpha = if (isXsubModeEnabled) 0.2f else 0.35f
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "حالت آفلاین XSUB (مترجم خاموش)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isXsubModeEnabled) palette.accent else palette.textPrimary
+                )
+                Text(
+                    text = when {
+                        isXsubModeEnabled && state.isLoaded ->
+                            "فعال • «${state.activeGameName}» (${state.totalCues} خط) • متن ناشناخته نشان داده نمی‌شود"
+                        isXsubModeEnabled ->
+                            "روشن • مترجم خاموش (یک فایل XSUB انتخاب کنید)"
+                        else ->
+                            "خاموش • مترجم زنده فعال است"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+            }
+            Switch(
+                checked = isXsubModeEnabled,
+                onCheckedChange = onToggleXsubMode,
+                modifier = Modifier.testTag("settings_xsub_mode_switch")
+            )
+        }
+
+        if (documents.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                documents.forEach { doc ->
+                    val selected = isXsubModeEnabled && doc.gameId == activeGameId
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectGame(doc.gameId) },
+                        label = {
+                            Text(
+                                text = "${doc.gameName} (${doc.cueCount})",
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        leadingIcon = if (selected) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        } else null,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("settings_xsub_chip_${doc.gameId}")
+                    )
+                }
+            }
+        }
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -282,369 +324,36 @@ fun SubtitleScriptExperimentalCard(
         ) {
             Button(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                enabled = !isImportingPack,
+                enabled = !isImporting,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = Color.Black),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 48.dp)
-                    .testTag("import_ps5_subtitle_script_btn")
+                    .testTag("settings_xsub_import_btn")
             ) {
-                if (isImportingPack) {
+                if (isImporting) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("استخراج...", fontWeight = FontWeight.Bold)
+                    Text("بارگذاری...", fontWeight = FontWeight.Bold)
                 } else {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("وارد کردن ZIP/RAR", fontWeight = FontWeight.Bold)
+                    Text("وارد کردن XSUB/TSV", fontWeight = FontWeight.Bold)
                 }
             }
             Button(
-                onClick = onOpenStoreTab,
+                onClick = { onOpenLibrary(0) },
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 48.dp)
-                    .testTag("open_8_game_store_btn")
+                    .testTag("settings_open_xsub_library_btn")
             ) {
-                Icon(Icons.Filled.Gamepad, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("فروشگاه ۸ بازی", fontWeight = FontWeight.ExtraBold)
-            }
-        }
-
-        // GlossaSub-style Auto-Learning toggle right in the main card
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .glassSurface(cornerRadius = 10.dp, fillAlpha = 0.25f)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = "خودیادگیری هوشمند (Auto-Learn)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "ذخیره خودکار ترجمه‌های زنده در پوشه بازی (یادگرفته‌شده: ${state.autoLearnedCount} خط)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary
-                )
-            }
-            Switch(
-                checked = autoLearnEnabled,
-                onCheckedChange = onToggleAutoLearn,
-                modifier = Modifier.testTag("settings_auto_learn_switch")
-            )
-        }
-
-        if (state.isLoaded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glassSurface(cornerRadius = 12.dp, borderColor = palette.accent.copy(alpha = 0.5f), fillAlpha = 0.35f)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.Subtitles, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        Column {
-                            Text(
-                                text = state.activeGameName.ifBlank { state.fileName } + " (${state.format.titleFa})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.textPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${state.totalCues} خط" +
-                                    (if (state.totalFiles > 1) " در ${state.totalFiles} فایل" else "") +
-                                    " • دوزبانه: ${state.bilingualCues} • زمان‌دار: ${state.timedCues}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondary
-                            )
-                            if (state.activeFolderName.isNotBlank()) {
-                                Text(
-                                    text = "پوشه اختصاصی: ${state.activeFolderName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        }
-                    }
-                    Switch(
-                        checked = state.isEnabled,
-                        onCheckedChange = onToggleEnabled,
-                        modifier = Modifier.testTag("ps5_script_enable_switch")
-                    )
-                }
-
-                if (state.activeSectionsSummary.isNotBlank()) {
-                    Text(
-                        text = "بخش‌های شناسایی‌شده: ${state.activeSectionsSummary}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.accent
-                    )
-                }
-
-                if (state.isTimelineLocked || state.syncConfidencePercent > 0) {
-                    Text(
-                        text = if (state.isTimelineLocked) {
-                            "🔒 قفل زمان‌بندی هوشمند فعال (${state.syncConfidencePercent}٪ دقت همگام‌سازی)"
-                        } else {
-                            "⏱ همگام‌سازی خودکار آماده قفل روی اولین دیالوگ (${state.syncConfidencePercent}٪)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.isTimelineLocked) palette.accent else SubtitleYellow
-                    )
-                }
-
-                // 3-way Policy Selector for the active linked game profile
-                if (activeProfile != null && activeProfile.hasLinkedPack) {
-                    HorizontalDivider(color = palette.border)
-                    Text(
-                        text = "نحوه ترجمه برای پروفایل «${activeProfile.name}»:",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textPrimary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        PackTranslationPolicy.entries.forEach { policy ->
-                            val isSelected = activeProfile.packTranslationPolicy == policy
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onSelectPackPolicy(activeProfile.id, policy) },
-                                label = {
-                                    Text(
-                                        text = policy.shortTitleFa,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = if (isSelected) {
-                                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                } else null,
-                                modifier = Modifier.testTag("pack_policy_${policy.id}")
-                            )
-                        }
-                    }
-                    Text(
-                        text = activeProfile.packTranslationPolicy.subtitleFa,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary
-                    )
-                }
-
-                Text(
-                    text = state.statusMessageFa,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary
-                )
-
-                if (state.activePreviewText.isNotBlank()) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, SubtitleYellow.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = state.activePreviewText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SubtitleYellow,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-
-                if (state.timedCues > 0) {
-                    HorizontalDivider(color = palette.border)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { if (state.isTimedPlaying) onPauseTimed() else onStartTimed() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isTimedPlaying) SubtitleYellow else palette.accent,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1.2f)
-                        ) {
-                            Icon(
-                                if (state.isTimedPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (state.isTimedPlaying) "مکث همگام‌سازی" else "شروع همگام‌سازی", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = onStopTimed,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(0.7f)
-                        ) {
-                            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("ریست")
-                        }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { onNudgeOffsetMs(-2000L) },
-                            label = { Text("-۲ ثانیه") },
-                            leadingIcon = { Icon(Icons.Filled.FastRewind, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = { onNudgeOffsetMs(-500L) },
-                            label = { Text("-۰.۵ ثانیه") }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = { onNudgeOffsetMs(500L) },
-                            label = { Text("+۰.۵ ثانیه") }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = { onNudgeOffsetMs(2000L) },
-                            label = { Text("+۲ ثانیه") },
-                            leadingIcon = { Icon(Icons.Filled.FastForward, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Button(
-                        onClick = onOpenFileEditor,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("settings_open_pack_file_editor_btn")
-                    ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("ویرایش فایل‌ها و خطوط", fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = onClear,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(0.8f)
-                    ) {
-                        Icon(Icons.Filled.Stop, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("توقف موقت", color = palette.textSecondary)
-                    }
-                }
-            }
-        }
-
-        val hasDefaultGta = installedPacks.any { it.packId == com.example.engine.GameSubtitlePackRepository.DEFAULT_GTA_V_PACK_ID }
-        if (!hasDefaultGta) {
-            OutlinedButton(
-                onClick = onRestoreDefaultGtaV,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("بازیابی مخزن پیش‌فرض فارسی GTA V (برای تست)")
-            }
-        }
-
-        // Dedicated Per-Game Subtitle Folders List
-        if (installedPacks.isNotEmpty()) {
-            HorizontalDivider(color = palette.border)
-            Text(
-                text = "پوشه‌های مخزن بازی‌های نصب‌شده (${installedPacks.size} بازی):",
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.textPrimary
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                installedPacks.forEach { pack ->
-                    val isActive = state.isLoaded && state.activePackId == pack.packId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassSurface(
-                                cornerRadius = 12.dp,
-                                accentTint = if (isActive) palette.accent else null,
-                                borderColor = if (isActive) palette.accent else palette.border,
-                                fillAlpha = if (isActive) 0.24f else 0.42f
-                            )
-                            .clickable { onActivatePack(pack.packId) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("installed_pack_row_${pack.packId}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = (if (isActive) "✓ " else "📦 ") + pack.gameName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isActive) palette.accent else palette.textPrimary
-                            )
-                            Text(
-                                text = "${pack.totalCues} خط • ${pack.buildSectionsSummaryFa()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondary
-                            )
-                            Text(
-                                text = "پوشه: ${pack.folderName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (!isActive) {
-                                TextButton(onClick = { onActivatePack(pack.packId) }) {
-                                    Text("فعال", color = palette.accent, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            IconButton(
-                                onClick = { onDeletePack(pack.packId) },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "حذف پوشه ${pack.gameName}",
-                                    tint = AlertRed,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                Text("مدیریت کتابخانه", fontWeight = FontWeight.ExtraBold)
             }
         }
     }

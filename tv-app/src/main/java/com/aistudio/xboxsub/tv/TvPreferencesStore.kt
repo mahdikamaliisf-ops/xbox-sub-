@@ -11,6 +11,11 @@ class TvPreferencesStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    @Volatile private var cachedAutoOverlay: Boolean? = null
+    @Volatile private var cachedWakeLock: Boolean? = null
+    @Volatile private var cachedLocalStyleLock: Boolean? = null
+    @Volatile private var cachedThemePreset: TvThemePreset? = null
+
     fun isWizardCompleted(): Boolean = prefs.getBoolean(KEY_WIZARD_DONE, false)
 
     fun setWizardCompleted(done: Boolean) {
@@ -23,28 +28,37 @@ class TvPreferencesStore(context: Context) {
         prefs.edit().putInt(KEY_PORT, port.coerceIn(1024, 65535)).apply()
     }
 
-    fun isWakeLockPreferred(): Boolean = prefs.getBoolean(KEY_WAKELOCK, true)
+    fun isWakeLockPreferred(): Boolean =
+        cachedWakeLock ?: prefs.getBoolean(KEY_WAKELOCK, true).also { cachedWakeLock = it }
 
     fun setWakeLockPreferred(enabled: Boolean) {
+        cachedWakeLock = enabled
         prefs.edit().putBoolean(KEY_WAKELOCK, enabled).apply()
     }
 
-    fun isAutoOverlayEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_OVERLAY, true)
+    fun isAutoOverlayEnabled(): Boolean =
+        cachedAutoOverlay ?: prefs.getBoolean(KEY_AUTO_OVERLAY, true).also { cachedAutoOverlay = it }
 
     fun setAutoOverlayEnabled(enabled: Boolean) {
+        cachedAutoOverlay = enabled
         prefs.edit().putBoolean(KEY_AUTO_OVERLAY, enabled).apply()
     }
 
     fun getThemePreset(): TvThemePreset =
-        TvThemePreset.fromId(prefs.getString(KEY_THEME_PRESET, TvThemePreset.XBOX_NEON.id))
+        cachedThemePreset ?: TvThemePreset.fromId(
+            prefs.getString(KEY_THEME_PRESET, TvThemePreset.XBOX_NEON.id)
+        ).also { cachedThemePreset = it }
 
     fun setThemePreset(preset: TvThemePreset) {
+        cachedThemePreset = preset
         prefs.edit().putString(KEY_THEME_PRESET, preset.id).apply()
     }
 
-    fun hasLocalStyleCustomization(): Boolean = prefs.getBoolean(KEY_LOCAL_STYLE_LOCK, false)
+    fun hasLocalStyleCustomization(): Boolean =
+        cachedLocalStyleLock ?: prefs.getBoolean(KEY_LOCAL_STYLE_LOCK, false).also { cachedLocalStyleLock = it }
 
     fun setHasLocalStyleCustomization(customized: Boolean) {
+        cachedLocalStyleLock = customized
         prefs.edit().putBoolean(KEY_LOCAL_STYLE_LOCK, customized).apply()
     }
 
@@ -69,6 +83,7 @@ class TvPreferencesStore(context: Context) {
         }
         val editor = prefs.edit().putString(KEY_GROUPS_JSON, root.toString())
         if (markLocalCustomization != null) {
+            cachedLocalStyleLock = markLocalCustomization
             editor.putBoolean(KEY_LOCAL_STYLE_LOCK, markLocalCustomization)
         }
         editor.apply()

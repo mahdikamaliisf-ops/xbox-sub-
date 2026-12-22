@@ -1,11 +1,9 @@
 package com.example
 
 import com.example.engine.BilingualMatchRule
+import com.example.engine.SubtitleScriptCue
 import com.example.engine.SubtitleScriptEngine
 import com.example.model.ZoneGroup
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -19,7 +17,7 @@ class SmartBilingualMatcherTest {
 
     @Before
     fun setup() {
-        engine = SubtitleScriptEngine(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        engine = SubtitleScriptEngine()
     }
 
     @Test
@@ -150,23 +148,30 @@ class SmartBilingualMatcherTest {
 
     @Test
     fun `rule 9 time rhythm bias prefers timed cue closest to current scene clock`() {
-        val srt = """
-            1
-            00:00:05,000 --> 00:00:08,000
-            Open the gate now
-            الان دروازه را باز کن (شروع)
-
-            2
-            00:00:10,000 --> 00:00:14,000
-            We reached the outer wall
-            به دیوار بیرونی رسیدیم
-
-            3
-            00:05:00,000 --> 00:05:04,000
-            Open the gate now
-            الان دروازه را باز کن (پایان)
-        """.trimIndent()
-        engine.loadRawScriptForTest("timed.srt", srt)
+        val cues = listOf(
+            SubtitleScriptCue(
+                index = 0,
+                startMs = 5_000L,
+                endMs = 8_000L,
+                sourceText = "Open the gate now",
+                translatedText = "الان دروازه را باز کن (شروع)"
+            ),
+            SubtitleScriptCue(
+                index = 1,
+                startMs = 10_000L,
+                endMs = 14_000L,
+                sourceText = "We reached the outer wall",
+                translatedText = "به دیوار بیرونی رسیدیم"
+            ),
+            SubtitleScriptCue(
+                index = 2,
+                startMs = 300_000L,
+                endMs = 304_000L,
+                sourceText = "Open the gate now",
+                translatedText = "الان دروازه را باز کن (پایان)"
+            )
+        )
+        engine.loadCuesForTest(gameName = "Timed Scene Test", testCues = cues)
         // Lock timeline near 00:00:10 relative to current wall clock
         val now = System.currentTimeMillis()
         engine.recordTimedSyncAnchor(5_000L, now - 5_000L)

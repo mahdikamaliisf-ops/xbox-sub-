@@ -73,7 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
-import com.example.ui.components.SubtitlePackFileEditorDialog
+import com.example.ui.components.XsubLibraryDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -138,13 +138,11 @@ fun XboxStreamPlayerScreen(
     val isLiveOcrRunning by viewModel.isLiveOcrRunning.collectAsStateWithLifecycle()
     val activeSubtitles by viewModel.activeSubtitlesByGroup.collectAsStateWithLifecycle()
     val tvHubState by viewModel.tvHubState.collectAsStateWithLifecycle()
-    val scriptState by viewModel.subtitleScriptState.collectAsStateWithLifecycle()
-    val installedPacks by viewModel.installedGamePacks.collectAsStateWithLifecycle()
-    val activePackCues by viewModel.activePackCues.collectAsStateWithLifecycle()
-    val isImportingPack by viewModel.isImportingSubtitlePack.collectAsStateWithLifecycle()
-    val remoteCatalogItems by viewModel.remoteCatalogItems.collectAsStateWithLifecycle()
-    val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
-    val storeStatusMessageFa by viewModel.storeStatusMessageFa.collectAsStateWithLifecycle()
+    val xsubState by viewModel.xsubEngineState.collectAsStateWithLifecycle()
+    val xsubDocuments by viewModel.xsubDocuments.collectAsStateWithLifecycle()
+    val activeXsubDocument by viewModel.activeXsubDocument.collectAsStateWithLifecycle()
+    val isImportingXsub by viewModel.isImportingXsub.collectAsStateWithLifecycle()
+    val xsubStatusMessageFa by viewModel.xsubStatusMessageFa.collectAsStateWithLifecycle()
     val activeProfile = remember(gameProfiles, settings.activeGameProfileId) {
         gameProfiles.firstOrNull { it.id == settings.activeGameProfileId }
     }
@@ -154,7 +152,7 @@ fun XboxStreamPlayerScreen(
     var isEditingZones by remember { mutableStateOf(false) }
     var selectedEditZoneId by remember { mutableStateOf(1) }
     var zoneEditorNoticeFa by remember { mutableStateOf("") }
-    var showPackFileEditor by remember { mutableStateOf(false) }
+    var showXsubLibrary by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     LaunchedEffect(zoneEditorNoticeFa) {
@@ -167,7 +165,7 @@ fun XboxStreamPlayerScreen(
     BackHandler {
         when {
             isEditingZones -> isEditingZones = false
-            showPackFileEditor -> showPackFileEditor = false
+            showXsubLibrary -> showXsubLibrary = false
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
             else -> onExitPlayer()
         }
@@ -670,26 +668,61 @@ fun XboxStreamPlayerScreen(
                                 )
                             }
 
-                            // In-Player Subtitle Pack & Raw File Editor button
+                            // Strict Offline XSUB Mode Toggle Pill
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (settings.isXsubModeEnabled) palette.accent
+                                        else Color.White.copy(alpha = 0.14f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (settings.isXsubModeEnabled) Color.White else palette.accent.copy(alpha = 0.55f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { viewModel.setXsubModeEnabled(!settings.isXsubModeEnabled) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("player_xsub_toggle_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Subtitles,
+                                    contentDescription = "حالت آفلاین XSUB",
+                                    tint = if (settings.isXsubModeEnabled) Color.Black else palette.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (settings.isXsubModeEnabled) "XSUB روشن" else "XSUB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (settings.isXsubModeEnabled) Color.Black else Color.White
+                                )
+                            }
+
+                            // In-Player XSUB Library & Dialogue Editor Button
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(palette.secondary.copy(alpha = 0.24f))
                                     .border(1.dp, palette.secondary.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
-                                    .clickable { showPackFileEditor = true }
+                                    .clickable { showXsubLibrary = true }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    .testTag("player_open_file_editor_btn")
+                                    .testTag("player_open_xsub_library_btn")
                             ) {
                                 Icon(
                                     Icons.Filled.FolderOpen,
-                                    contentDescription = "ویرایش فایل‌ها و مخزن زیرنویس",
+                                    contentDescription = "کتابخانه XSUB",
                                     tint = palette.secondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "فایل‌ها",
+                                    text = "فایل XSUB",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -791,20 +824,6 @@ fun XboxStreamPlayerScreen(
                                 )
                             }
 
-                            if (scriptState.isLoaded) {
-                                IconButton(
-                                    onClick = { viewModel.setSubtitleScriptEnabled(!scriptState.isEnabled) },
-                                    modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Subtitles,
-                                        contentDescription = "اسکریپت آماده",
-                                        tint = if (scriptState.isEnabled) palette.accent else Color.Gray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
                             IconButton(
                                 onClick = { webViewRef?.reload() },
                                 modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
@@ -856,7 +875,7 @@ fun XboxStreamPlayerScreen(
                         gameProfiles.forEach { profile ->
                             val selected = profile.id == settings.activeGameProfileId
                             Text(
-                                text = if (profile.hasLinkedPack) "📦 ${profile.name}" else profile.name,
+                                text = profile.name,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                 color = if (selected) Color.Black else Color.White,
@@ -871,35 +890,23 @@ fun XboxStreamPlayerScreen(
                 }
             }
 
-            // 5. In-Player Files, Cues & Subtitle Packs Modal Editor (runs without stopping stream!)
-            if (showPackFileEditor) {
-                SubtitlePackFileEditorDialog(
-                    scriptState = scriptState,
-                    installedPacks = installedPacks,
-                    activeCues = activePackCues,
-                    activeProfile = activeProfile,
-                    isImportingPack = isImportingPack,
-                    onListRawFiles = { viewModel.listPackRawFiles(it) },
-                    onReadRawFile = { pid, path -> viewModel.readPackRawFile(pid, path) },
-                    onSaveRawFile = { pid, path, content -> viewModel.savePackRawFile(pid, path, content) },
-                    onDeleteRawFile = { pid, path -> viewModel.deletePackRawFile(pid, path) },
-                    onSaveEditedCues = { pid, updated -> viewModel.saveEditedPackCues(pid, updated) },
-                    onImportUri = { viewModel.importSubtitleScriptFromUri(it) },
-                    onActivatePack = { viewModel.activateGameSubtitlePack(it) },
-                    onDeletePack = { viewModel.deleteGameSubtitlePack(it) },
-                    onSelectPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
-                    onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
-                    autoLearnEnabled = settings.autoLearnEnabled,
-                    onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
-                    remoteCatalogUrl = settings.remotePackCatalogUrl,
-                    remoteCatalogItems = remoteCatalogItems,
-                    isStoreBusy = isStoreBusy,
-                    storeStatusMessageFa = storeStatusMessageFa,
-                    onInstallBuiltInGame = { packId -> viewModel.installBuiltInGamePack(packId) },
-                    onInstallAllBuiltInGames = { viewModel.installAllBuiltInGamePacks() },
-                    onFetchRemoteCatalog = { url -> viewModel.fetchRemotePackCatalog(url) },
-                    onDownloadRemotePack = { url, name -> viewModel.downloadAndInstallRemotePack(url, name) },
-                    onDismiss = { showPackFileEditor = false }
+            // 5. In-Player XSUB Library & Dialogue Editor Dialog (runs without stopping stream!)
+            if (showXsubLibrary) {
+                XsubLibraryDialog(
+                    engineState = xsubState,
+                    documents = xsubDocuments,
+                    activeDocument = activeXsubDocument,
+                    isXsubModeEnabled = settings.isXsubModeEnabled,
+                    isImporting = isImportingXsub,
+                    statusMessageFa = xsubStatusMessageFa,
+                    onToggleXsubMode = { viewModel.setXsubModeEnabled(it) },
+                    onSelectGame = { viewModel.selectXsubGame(it, enableMode = true) },
+                    onImportUri = { viewModel.importXsubFromUri(it) },
+                    onCreateEmptyGame = { name, author -> viewModel.createEmptyXsubGame(name, author) },
+                    onSaveDocument = { doc -> viewModel.saveXsubDocument(doc) },
+                    onDeleteGame = { viewModel.deleteXsubDocument(it) },
+                    onExportToUri = { gameId, uri, asTsv -> viewModel.exportXsubToUri(gameId, uri, asTsv) },
+                    onDismiss = { showXsubLibrary = false }
                 )
             }
         }

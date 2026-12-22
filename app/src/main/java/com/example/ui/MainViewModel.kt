@@ -135,16 +135,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettingsState> = host.settings
     val zones: StateFlow<List<ZoneConfig>> = host.zones
     val gameProfiles: StateFlow<List<com.example.model.GameZoneProfile>> = host.gameProfiles
-    val subtitleScriptState: StateFlow<com.example.engine.SubtitleScriptUiState> = host.subtitleScriptEngine.state
-    val installedGamePacks: StateFlow<List<com.example.engine.GameSubtitlePackSummary>> = host.subtitleScriptEngine.installedPacks
-    val activePackCues: StateFlow<List<com.example.engine.SubtitleScriptCue>> = host.subtitleScriptEngine.activeCues
+    val xsubEngineState: StateFlow<com.example.engine.XsubEngineUiState> = host.subtitleScriptEngine.state
+    val xsubDocuments: StateFlow<List<com.example.engine.XsubDocumentSummary>> = host.subtitleScriptEngine.documents
+    val activeXsubDocument: StateFlow<com.example.engine.XsubDocument?> = host.subtitleScriptEngine.activeDocument
+    val activeXsubCues: StateFlow<List<com.example.engine.SubtitleScriptCue>> = host.subtitleScriptEngine.activeCues
     val xboxAccountState: StateFlow<com.example.engine.XboxAccountSessionState> = host.xboxAuthManager.state
-    val remoteCatalogItems: StateFlow<List<com.example.engine.RemoteGamePackCatalogItem>> = host.remoteCatalogItems
-    val isStoreBusy: StateFlow<Boolean> = host.isStoreBusy
-    val storeStatusMessageFa: StateFlow<String> = host.storeStatusMessageFa
 
-    private val _isImportingSubtitlePack = MutableStateFlow(false)
-    val isImportingSubtitlePack: StateFlow<Boolean> = _isImportingSubtitlePack.asStateFlow()
+    private val _isImportingXsub = MutableStateFlow(false)
+    val isImportingXsub: StateFlow<Boolean> = _isImportingXsub.asStateFlow()
+
+    private val _xsubStatusMessageFa = MutableStateFlow("")
+    val xsubStatusMessageFa: StateFlow<String> = _xsubStatusMessageFa.asStateFlow()
 
     val historyEntries: StateFlow<List<TranslationHistoryEntity>> = historyRepo.allHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -285,115 +286,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteGameProfile(profileId: String) = host.deleteGameProfile(profileId)
 
-    // ==================== EXPERIMENTAL PS5 / CONSOLE SUBTITLE PACKS (ZIP/RAR/ALL) ====================
+    // ==================== XSUB OFFLINE BILINGUAL LIBRARY (.xsub / .tsv) ====================
 
-    fun importSubtitleScriptFromUri(uri: Uri, preferredGameName: String? = null) {
-        if (_isImportingSubtitlePack.value) return
+    fun setXsubModeEnabled(enabled: Boolean) = host.setXsubModeEnabled(enabled)
+
+    fun selectXsubGame(gameId: String, enableMode: Boolean = true) =
+        host.selectXsubGame(gameId, enableMode)
+
+    fun clearActiveXsubDocument() = host.clearActiveXsubDocument()
+
+    fun importXsubFromUri(uri: Uri, preferredGameName: String? = null) {
+        if (_isImportingXsub.value) return
         viewModelScope.launch {
-            _isImportingSubtitlePack.value = true
+            _isImportingXsub.value = true
             try {
-                host.importGameSubtitlePack(uri, preferredGameName).fold(
-                    onSuccess = { loaded ->
-                        host.setStatusBannerMessage(
-                            "مخزن «${loaded.summary.gameName}» (${loaded.summary.totalCues} خط در پوشه اختصاصی) آماده و فعال شد ✓"
-                        )
+                host.importXsubFromUri(uri, preferredGameName).fold(
+                    onSuccess = { doc ->
+                        _xsubStatusMessageFa.value =
+                            "فایل «${doc.header.gameName}.xsub» (${doc.entries.size} خط) وارد و فعال شد ✓"
                     },
                     onFailure = { err ->
-                        host.setStatusBannerMessage(err.message ?: "خطا در وارد کردن بسته یا فایل زیرنویس")
+                        _xsubStatusMessageFa.value =
+                            err.message ?: "خطا در وارد کردن فایل XSUB / TSV"
                     }
                 )
             } finally {
-                _isImportingSubtitlePack.value = false
+                _isImportingXsub.value = false
             }
         }
     }
 
-    fun setProfilePackPolicy(profileId: String, policy: com.example.model.PackTranslationPolicy) =
-        host.setProfilePackPolicy(profileId, policy)
-
-    fun activateGameSubtitlePack(packId: String) {
-        val linkedProfile = gameProfiles.value.firstOrNull { it.linkedPackId == packId }
-        if (linkedProfile != null) {
-            host.applyGameProfile(linkedProfile.id)
-        } else {
-            viewModelScope.launch {
-                host.subtitleScriptEngine.loadPackById(appContext, packId).fold(
-                    onSuccess = { loaded ->
-                        host.setStatusBannerMessage("مخزن «${loaded.summary.gameName}» فعال شد.")
-                    },
-                    onFailure = { err ->
-                        host.setStatusBannerMessage(err.message ?: "خطا در بارگذاری پوشه زیرنویس بازی")
-                    }
-                )
-            }
+    suspend fun createEmptyXsubGame(
+        gameName: String,
+        author: String = ""
+    ): Result<com.example.engine.XsubDocument> {
+        val res = host.createEmptyXsubGame(gameName, author)
+        res.onSuccess { doc ->
+            _xsubStatusMessageFa.value = "فایل جدید «${doc.header.gameName}.xsub» ساخته شد ✓"
+        }.onFailure { err ->
+            _xsubStatusMessageFa.value = err.message ?: "خطا در ساخت فایل XSUB"
         }
+        return res
     }
 
-    fun deleteGameSubtitlePack(packId: String) = host.deleteGameSubtitlePack(packId)
+    suspend fun saveXsubDocument(
+        doc: com.example.engine.XsubDocument
+    ): Result<com.example.engine.XsubDocument> {
+        val res = host.saveXsubDocument(doc)
+        res.onSuccess { saved ->
+            _xsubStatusMessageFa.value =
+                "فایل «${saved.header.gameName}.xsub» (${saved.entries.size} خط) ذخیره شد ✓"
+        }.onFailure { err ->
+            _xsubStatusMessageFa.value = err.message ?: "خطا در ذخیره فایل XSUB"
+        }
+        return res
+    }
 
-    fun listPackRawFiles(packId: String): List<com.example.engine.PackRawFileEntry> =
-        com.example.engine.GameSubtitlePackRepository.listPackRawFiles(appContext, packId)
+    fun deleteXsubDocument(gameId: String) {
+        host.deleteXsubDocument(gameId)
+        _xsubStatusMessageFa.value = "فایل XSUB حذف شد."
+    }
 
-    fun readPackRawFile(packId: String, relativePath: String): String =
-        com.example.engine.GameSubtitlePackRepository.readPackRawFile(appContext, packId, relativePath).orEmpty()
-
-    suspend fun savePackRawFile(
-        packId: String,
-        relativePath: String,
-        newContent: String
-    ): Result<com.example.engine.LoadedGameSubtitlePack> =
-        host.savePackRawFileAndReload(packId, relativePath, newContent)
-
-    suspend fun deletePackRawFile(
-        packId: String,
-        relativePath: String
-    ): Result<com.example.engine.LoadedGameSubtitlePack> =
-        host.deletePackRawFileAndReload(packId, relativePath)
-
-    suspend fun saveEditedPackCues(
-        packId: String,
-        updatedCues: List<com.example.engine.SubtitleScriptCue>
-    ): Result<com.example.engine.LoadedGameSubtitlePack> =
-        host.saveEditedPackCues(packId, updatedCues)
-
-    fun restoreDefaultGtaVPack() {
+    fun exportXsubToUri(gameId: String, targetUri: Uri, asTsv: Boolean) {
         viewModelScope.launch {
-            host.restoreDefaultGtaVPack().onFailure { err ->
-                host.setStatusBannerMessage(err.message ?: "خطا در بازیابی مخزن پیش‌فرض GTA V")
-            }
+            host.exportXsubToUri(gameId, targetUri, asTsv).fold(
+                onSuccess = { count ->
+                    val ext = if (asTsv) "tsv" else "xsub"
+                    _xsubStatusMessageFa.value = "خروجی .$ext با $count خط دیالوگ ذخیره شد ✓"
+                },
+                onFailure = { err ->
+                    _xsubStatusMessageFa.value = err.message ?: "خطا در خروجی گرفتن از فایل"
+                }
+            )
         }
     }
 
-    fun installBuiltInGamePack(packId: String, activateAfter: Boolean = true) {
-        viewModelScope.launch {
-            host.installBuiltInGamePack(packId, activateAfter)
-        }
+    fun clearXsubStatusMessage() {
+        _xsubStatusMessageFa.value = ""
     }
-
-    fun installAllBuiltInGamePacks() {
-        viewModelScope.launch {
-            host.installAllBuiltInGamePacks()
-        }
-    }
-
-    fun fetchRemotePackCatalog(catalogUrl: String) {
-        viewModelScope.launch {
-            host.fetchRemotePackCatalog(catalogUrl)
-        }
-    }
-
-    fun downloadAndInstallRemotePack(downloadUrl: String, preferredGameName: String = "") {
-        viewModelScope.launch {
-            host.downloadAndInstallRemotePack(downloadUrl, preferredGameName)
-        }
-    }
-
-    fun setSubtitleScriptEnabled(enabled: Boolean) = host.subtitleScriptEngine.setEnabled(enabled)
-    fun startTimedSubtitleScript() = host.subtitleScriptEngine.startOrResumeTimedPlayback()
-    fun pauseTimedSubtitleScript() = host.subtitleScriptEngine.pauseTimedPlayback()
-    fun stopTimedSubtitleScript() = host.subtitleScriptEngine.stopTimedPlayback(clearOutput = true)
-    fun nudgeSubtitleScriptOffset(deltaMs: Long) = host.subtitleScriptEngine.nudgeTimeOffset(deltaMs)
-    fun clearSubtitleScript() = host.subtitleScriptEngine.clearScript()
 
     // ==================== EXPERIMENTAL MICROSOFT DEVICE CODE & XBOX PLAYER ====================
 

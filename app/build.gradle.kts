@@ -100,7 +100,7 @@ dependencies {
   implementation(libs.mlkit.translate)
   implementation(libs.sherpa.onnx) { artifact { type = "aar" } }
   implementation(libs.commons.compress)
-  implementation(libs.junrar)
+  // implementation(libs.junrar) // removed with legacy RAR subtitle packs
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)

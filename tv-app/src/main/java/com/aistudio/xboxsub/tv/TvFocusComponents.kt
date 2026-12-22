@@ -115,16 +115,16 @@ internal val TV_BORDER_PALETTE = listOf(
 internal fun SettingBlock(title: String, content: @Composable () -> Unit) {
     Surface(
         color = DarkSurfaceCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, BorderHighlight),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Text(
                 text = title,
-                color = TextPrimary,
+                color = TextSecondary,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
             content()
@@ -144,13 +144,13 @@ fun TvOptionChip(
 
     Surface(
         color = when {
-            selected -> accentColor.copy(alpha = 0.22f)
+            selected -> accentColor.copy(alpha = 0.16f)
             focused -> DarkSurfaceVariant
             else -> DarkSurface
         },
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(
-            if (focused) 2.5.dp else if (selected) 1.5.dp else 1.dp,
+            if (focused) 2.dp else 1.dp,
             if (focused) Color.White else if (selected) accentColor else BorderHighlight
         ),
         modifier = modifier
@@ -187,13 +187,13 @@ fun TvColorSwatchChip(
 
     Surface(
         color = when {
-            selected -> CyberCyan.copy(alpha = 0.22f)
+            selected -> DarkSurfaceVariant
             focused -> DarkSurfaceVariant
             else -> DarkSurface
         },
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(
-            if (focused) 2.5.dp else if (selected) 1.5.dp else 1.dp,
+            if (focused) 2.dp else 1.dp,
             if (focused) Color.White else if (selected) CyberCyan else BorderHighlight
         ),
         modifier = modifier

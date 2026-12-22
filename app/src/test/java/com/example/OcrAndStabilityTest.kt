@@ -586,69 +586,42 @@ class OcrAndStabilityTest {
     }
 
     @Test
-    fun `ps5 subtitle script engine parses SRT, ASS, VTT, JSON, CSV, TXT and fuzzy matches bilingual OCR`() {
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
+    fun `xsub subtitle script engine parses XSUB and TSV with zone hints and fuzzy matches bilingual OCR`() {
+        val engine = com.example.engine.SubtitleScriptEngine()
 
-        // 1. Bilingual SRT
-        val srt = """
-            1
-            00:00:01,000 --> 00:00:04,500
-            Why did I move here? I guess it was the weather.
-            چرا اومدم اینجا؟ فکر کنم به‌خاطر آب‌وهواش بود.
-
-            2
-            00:00:05,000 --> 00:00:08,000
-            Get in the car, Franklin!
-            سوار ماشین شو فرانکلین!
+        // 1. #XSUB v1 with header metadata and optional columns
+        val xsub = """
+            #XSUB v1
+            #game_id: gta_v
+            #game_name: GTA V
+            #version: 1.0
+            #columns: en	fa	zone	speaker	note
+            Why did I move here? I guess it was the weather.	چرا اومدم اینجا؟ فکر کنم به‌خاطر آب‌وهواش بود.	subtitle	Michael	intro
+            Press R1 to take cover.	برای سنگر گرفتن R1 را بزنید.	guide		tip
         """.trimIndent()
-        val stSrt = engine.loadRawScriptForTest("gtav_intro.srt", srt)
-        assertEquals(com.example.engine.SubtitleScriptFormat.SRT, stSrt.format)
-        assertEquals(2, stSrt.totalCues)
-        assertEquals(com.example.engine.SubtitleSyncMode.BILINGUAL_OCR, stSrt.mode)
+        val stXsub = engine.loadRawScriptForTest("gta_v.xsub", xsub)
+        assertEquals("gta_v", stXsub.activeGameId)
+        assertEquals(2, stXsub.totalCues)
+        assertEquals(true, stXsub.isEnabled)
 
         // Fuzzy OCR match with slight OCR typo ("l" vs "I")
-        val match = engine.matchOcrText("Why did l move here? I guess it was the weather")
+        val match = engine.matchOcrText("Why did l move here? I guess it was the weather", ZoneGroup.SUBTITLE)
         assertNotNull(match)
         assertEquals("چرا اومدم اینجا؟ فکر کنم به‌خاطر آب‌وهواش بود.", match!!.cue.translatedText)
+        assertEquals("Michael", match.cue.speaker)
 
-        // 2. ASS with \pos mapping to top-left GUIDE box
-        val ass = """
-            [Script Info]
-            PlayResX: 1920
-            PlayResY: 1080
-            [Events]
-            Dialogue: 0,0:00:02.00,0:00:06.00,Default,,0,0,0,,{\pos(200,120)}Press R1 to take cover.\Nبرای سنگر گرفتن R1 را بزنید.
-        """.trimIndent()
-        val (assFmt, assCues) = com.example.engine.SubtitleScriptEngine.parseScriptContent("tips.ass", ass)
-        assertEquals(com.example.engine.SubtitleScriptFormat.ASS, assFmt)
-        assertEquals(1, assCues.size)
-        assertEquals(ZoneGroup.GUIDE, assCues.first().groupHint)
+        // Guide cue preserves zone hint
+        val guideMatch = engine.matchOcrText("Press R1 to take cover.", ZoneGroup.GUIDE)
+        assertNotNull(guideMatch)
+        assertEquals(ZoneGroup.GUIDE, guideMatch!!.cue.groupHint)
 
-        // 3. VTT, JSON, CSV, TXT
-        val (_, vttCues) = com.example.engine.SubtitleScriptEngine.parseScriptContent(
-            "cutscene.vtt",
-            "WEBVTT\n\n00:01.000 --> 00:04.000\nسلام فرمانده"
+        // 2. Plain headerless TSV auto-upgrades to #XSUB v1
+        val stTsv = engine.loadRawScriptForTest(
+            "tips.tsv",
+            "Hold the line!\tخط را نگه دارید!\nFollow me\tدنبالم بیا"
         )
-        assertEquals(1, vttCues.size)
-
-        val (_, jsonCues) = com.example.engine.SubtitleScriptEngine.parseScriptContent(
-            "ps5_dump.json",
-            """{"Hold the line!":"خط را نگه دارید!","Follow me":"دنبالم بیا"}"""
-        )
-        assertEquals(2, jsonCues.size)
-
-        val (_, csvCues) = com.example.engine.SubtitleScriptEngine.parseScriptContent(
-            "script.csv",
-            "en,fa\n\"Watch out!\",\"مراقب باش!\""
-        )
-        assertEquals(1, csvCues.size)
-
-        val (_, txtCues) = com.example.engine.SubtitleScriptEngine.parseScriptContent(
-            "notes.txt",
-            "Mission Passed | ماموریت با موفقیت انجام شد"
-        )
-        assertEquals(1, txtCues.size)
+        assertEquals(2, stTsv.totalCues)
+        assertEquals("خط را نگه دارید!", engine.matchOcrText("Hold the line!", ZoneGroup.SUBTITLE)?.cue?.translatedText)
     }
 
     @Test
@@ -673,91 +646,6 @@ class OcrAndStabilityTest {
             rejectedHost = true
         }
         assertTrue("Non-Microsoft host must be rejected", rejectedHost)
-    }
-
-    @Test
-    fun `zip subtitle pack extracts into isolated per-game folder, auto-pairs EN+FA files, detects sections and reloads`() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val baos = java.io.ByteArrayOutputStream()
-        java.util.zip.ZipOutputStream(baos).use { zos ->
-            fun addEntry(path: String, text: String) {
-                zos.putNextEntry(java.util.zip.ZipEntry(path))
-                zos.write(text.toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-            }
-            addEntry(
-                "GTAV_Pack/dialogue_en.srt",
-                """
-                1
-                00:00:01,000 --> 00:00:04,000
-                Get down behind the truck!
-
-                2
-                00:00:05,000 --> 00:00:08,000
-                Let's move before the cops arrive.
-                """.trimIndent()
-            )
-            addEntry(
-                "GTAV_Pack/dialogue_fa.srt",
-                """
-                1
-                00:00:01,000 --> 00:00:04,000
-                پشت کامیون سنگر بگیر!
-
-                2
-                00:00:05,000 --> 00:00:08,000
-                بیا بریم قبل از اینکه پلیسا برسن.
-                """.trimIndent()
-            )
-            addEntry(
-                "GTAV_Pack/guide/tips.json",
-                """{"Press L1 to open the weapon wheel":"برای باز کردن منوی سلاح، L1 را بزن"}"""
-            )
-            addEntry(
-                "GTAV_Pack/phone/sms.txt",
-                "Meet Lester at the garment factory | لستر رو توی کارخونه پوشاک ببین"
-            )
-        }
-
-        val importResult = com.example.engine.GameSubtitlePackRepository.importPackFromBytes(
-            baseFilesDir = ctx.filesDir,
-            archiveFileName = "GTA_V_Farsi.zip",
-            bytes = baos.toByteArray(),
-            preferredGameName = "GTA V Test Pack"
-        )
-        assertTrue("ZIP import failed: ${importResult.exceptionOrNull()?.message}", importResult.isSuccess)
-        val loaded = importResult.getOrThrow()
-        assertEquals("GTA V Test Pack", loaded.summary.gameName)
-        assertTrue("Expected isolated folderName", loaded.summary.folderName.isNotBlank())
-        assertTrue("Expected >= 4 cues across sections, got ${loaded.summary.totalCues}", loaded.summary.totalCues >= 4)
-        assertTrue("Expected bilingual auto-pairing >= 4, got ${loaded.summary.bilingualCues}", loaded.summary.bilingualCues >= 4)
-        assertTrue("Expected GUIDE section detected", (loaded.summary.sectionCounts[ZoneGroup.GUIDE] ?: 0) >= 1)
-        assertTrue("Expected OBJECTIVE/phone section detected", (loaded.summary.sectionCounts[ZoneGroup.OBJECTIVE] ?: 0) >= 1)
-
-        // Reload from persisted isolated folder
-        val reloaded = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, loaded.summary.packId)
-        assertNotNull("Reload failed for pack ${loaded.summary.packId}", reloaded)
-        assertEquals(loaded.cues.size, reloaded!!.cues.size)
-
-        // Activate in SubtitleScriptEngine and test O(1) exact + zone-hinted lookup
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
-        engine.activateLoadedPack(reloaded)
-
-        val exactDialogue = engine.matchOcrText("Get down behind the truck!", ZoneGroup.SUBTITLE)
-        assertNotNull(exactDialogue)
-        assertEquals("پشت کامیون سنگر بگیر!", exactDialogue!!.cue.translatedText)
-
-        val guideMatch = engine.matchOcrText("Press L1 to open the weapon wheel", ZoneGroup.GUIDE)
-        assertNotNull(guideMatch)
-        assertEquals(ZoneGroup.GUIDE, guideMatch!!.cue.groupHint)
-
-        val phoneMatch = engine.matchOcrText("Meet Lester at the garment factory", ZoneGroup.OBJECTIVE)
-        assertNotNull(phoneMatch)
-        assertEquals("لستر رو توی کارخونه پوشاک ببین", phoneMatch!!.cue.translatedText)
-
-        // Cleanup test folder
-        assertTrue(com.example.engine.GameSubtitlePackRepository.deletePack(ctx, loaded.summary.packId))
     }
 
     @Test
@@ -793,166 +681,6 @@ class OcrAndStabilityTest {
             input = "هدر رفته"
         )
         assertEquals("کشته شدی", polished2)
-    }
-
-    @Test
-    fun `default GTA V persian pack seeds cleanly with all 4 sections and raw files`() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        // Clean any prior test state
-        com.example.engine.GameSubtitlePackRepository.deletePack(
-            ctx,
-            com.example.engine.GameSubtitlePackRepository.DEFAULT_GTA_V_PACK_ID
-        )
-        val restored = com.example.engine.GameSubtitlePackRepository.restoreDefaultGtaVPack(ctx)
-        assertTrue(
-            "Default GTA V pack restore failed: ${restored.exceptionOrNull()?.message}",
-            restored.isSuccess
-        )
-        val loaded = restored.getOrThrow()
-        assertEquals(
-            com.example.engine.GameSubtitlePackRepository.DEFAULT_GTA_V_PACK_ID,
-            loaded.summary.packId
-        )
-        assertTrue("Expected >= 200 GTA V cues, got ${loaded.summary.totalCues}", loaded.summary.totalCues >= 200)
-        assertTrue("Expected SUBTITLE cues", (loaded.summary.sectionCounts[ZoneGroup.SUBTITLE] ?: 0) >= 50)
-        assertTrue("Expected GUIDE cues", (loaded.summary.sectionCounts[ZoneGroup.GUIDE] ?: 0) >= 40)
-        assertTrue("Expected OBJECTIVE cues", (loaded.summary.sectionCounts[ZoneGroup.OBJECTIVE] ?: 0) >= 40)
-        assertTrue("Expected FREE cues", (loaded.summary.sectionCounts[ZoneGroup.FREE] ?: 0) >= 40)
-
-        val rawFiles = com.example.engine.GameSubtitlePackRepository.listPackRawFiles(ctx, loaded.summary.packId)
-        assertTrue("Expected at least 7 GTA V pack files (base + extended), got ${rawFiles.size}", rawFiles.size >= 7)
-        val paths = rawFiles.map { it.relativePath }.toSet()
-        assertTrue(paths.contains("dialogue/prologue_and_intro.srt"))
-        assertTrue(paths.contains("guide/hud_and_controls.json"))
-        assertTrue(paths.contains("guide/gameplay_prompts_extended.json"))
-        assertTrue(paths.contains("phone/smartphone_and_objectives.txt"))
-        assertTrue(paths.contains("phone/messages_and_files_extended.txt"))
-        assertTrue(paths.contains("free/menus_and_alerts.json"))
-        assertTrue(paths.contains("free/menus_and_settings_extended.json"))
-
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
-        engine.activateLoadedPack(loaded)
-        val hit = engine.matchOcrText("You forget a thousand things every day, pal. Make sure this is one of them.", ZoneGroup.SUBTITLE)
-        assertNotNull("Expected iconic Michael dialogue match from default GTA V pack", hit)
-        assertTrue("Expected Persian translation", hit!!.cue.translatedText.any { it in '\u0600'..'\u06FF' })
-    }
-
-    @Test
-    fun `pack raw file edit recompile and live cue editor persist changes immediately`() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val restored = com.example.engine.GameSubtitlePackRepository.restoreDefaultGtaVPack(ctx).getOrThrow()
-        val packId = restored.summary.packId
-
-        // 1. Add a new raw custom file and recompile
-        val added = com.example.engine.GameSubtitlePackRepository.savePackRawFileAndRecompile(
-            context = ctx,
-            packId = packId,
-            relativePath = "dialogue/custom_test.txt",
-            newContent = "Follow the damn train, CJ! | دنبال اون قطار لعنتی برو سی‌جی!"
-        )
-        assertTrue("Raw file save failed: ${added.exceptionOrNull()?.message}", added.isSuccess)
-        val updatedAfterRaw = added.getOrThrow()
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
-        engine.activateLoadedPack(updatedAfterRaw)
-
-        val rawHit = engine.matchOcrText("Follow the damn train, CJ!", ZoneGroup.SUBTITLE)
-        assertNotNull("Expected newly saved raw file cue to match immediately", rawHit)
-        assertEquals("دنبال اون قطار لعنتی برو سی‌جی!", rawHit!!.cue.translatedText)
-
-        // 2. Live cue editor modification
-        val modifiedCues = updatedAfterRaw.cues.map { cue ->
-            if (cue.sourceText.contains("Follow the damn train")) {
-                cue.copy(translatedText = "سریع بیفت دنبال قطار!")
-            } else {
-                cue
-            }
-        }
-        val savedCuesResult = com.example.engine.GameSubtitlePackRepository.saveEditedPackCues(
-            context = ctx,
-            packId = packId,
-            updatedCues = modifiedCues
-        )
-        assertTrue("Live cue save failed: ${savedCuesResult.exceptionOrNull()?.message}", savedCuesResult.isSuccess)
-        engine.activateLoadedPack(savedCuesResult.getOrThrow())
-        val editedHit = engine.matchOcrText("Follow the damn train, CJ!", ZoneGroup.SUBTITLE)
-        assertNotNull(editedHit)
-        assertEquals("سریع بیفت دنبال قطار!", editedHit!!.cue.translatedText)
-
-        // 3. Delete custom file and verify pack still compiles cleanly
-        val afterDelete = com.example.engine.GameSubtitlePackRepository.deletePackRawFileAndRecompile(
-            context = ctx,
-            packId = packId,
-            relativePath = "dialogue/custom_test.txt"
-        )
-        assertTrue("Raw file delete failed: ${afterDelete.exceptionOrNull()?.message}", afterDelete.isSuccess)
-        val filesAfterDelete = com.example.engine.GameSubtitlePackRepository.listPackRawFiles(ctx, packId)
-        assertTrue(filesAfterDelete.none { it.relativePath == "dialogue/custom_test.txt" })
-    }
-
-    @Test
-    fun `gta v oxt parser parses key value entries and strips game formatting tags`() {
-        val oxtSample = """
-            Version 2 30
-            {
-                0x1A2B3C4D = ~r~Busted!~s~ Drop your weapon | ~r~دستگیر شدی!~s~ اسلحه رو بنداز
-                PROL_01 = Press ~INPUT_CONTEXT~ to ~n~take cover
-            }
-        """.trimIndent()
-        val (format, cues) = com.example.engine.SubtitleScriptEngine.parseScriptContent(
-            fileName = "american.oxt",
-            rawText = oxtSample
-        )
-        assertEquals(com.example.engine.SubtitleScriptFormat.OXT, format)
-        assertEquals(2, cues.size)
-        assertEquals("Busted! Drop your weapon", cues[0].sourceText)
-        assertEquals("دستگیر شدی! اسلحه رو بنداز", cues[0].translatedText)
-        assertTrue("Tags should be stripped: ${cues[1].sourceText}", !cues[1].sourceText.contains("~"))
-    }
-
-    @Test
-    fun `all 8 built-in games install into isolated folders and switch without cross-contamination`() {
-        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
-        val installed = com.example.engine.GamePackStoreRepository.installAllBuiltInPacks(ctx, overwriteExisting = true)
-        assertEquals(8, installed.size)
-
-        val expectedPackIds = listOf(
-            com.example.engine.GameLibraryCatalog.PACK_GTA_V,
-            com.example.engine.GameLibraryCatalog.PACK_GTA_IV,
-            com.example.engine.GameLibraryCatalog.PACK_RDR2,
-            com.example.engine.GameLibraryCatalog.PACK_TOMB_RAIDER_2013,
-            com.example.engine.GameLibraryCatalog.PACK_RISE_TOMB_RAIDER,
-            com.example.engine.GameLibraryCatalog.PACK_SHADOW_TOMB_RAIDER,
-            com.example.engine.GameLibraryCatalog.PACK_RE7_BIOHAZARD,
-            com.example.engine.GameLibraryCatalog.PACK_RE8_VILLAGE
-        )
-        expectedPackIds.forEach { packId ->
-            val pack = installed.firstOrNull { it.summary.packId == packId }
-            assertNotNull("Missing built-in pack: $packId", pack)
-            assertTrue("Expected cues > 15 for $packId, got ${pack!!.summary.totalCues}", pack.summary.totalCues > 15)
-            val rawFiles = com.example.engine.GameSubtitlePackRepository.listPackRawFiles(ctx, packId)
-            assertTrue("Expected >= 3 files in isolated folder for $packId, got ${rawFiles.size}", rawFiles.size >= 3)
-        }
-
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
-
-        // Activate RDR2 and verify Arthur dialogue matches (even without speaker prefix) while RE7 Baker dialogue does NOT leak
-        val rdr2 = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, com.example.engine.GameLibraryCatalog.PACK_RDR2)!!
-        engine.activateLoadedPack(rdr2)
-        val arthurHit = engine.matchOcrText("We're running out of supplies, Dutch. Half the camp can barely walk.", ZoneGroup.SUBTITLE)
-        assertNotNull("Expected RDR2 cue match", arthurHit)
-        assertTrue(arthurHit!!.cue.translatedText.contains("آذوقه"))
-        assertNull("RE7 line must NOT match when RDR2 pack is active", engine.matchOcrText("Welcome to the family, son!", ZoneGroup.SUBTITLE))
-
-        // Switch cleanly to RE7 Biohazard and verify Jack Baker dialogue matches while RDR2 does NOT leak
-        val re7 = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, com.example.engine.GameLibraryCatalog.PACK_RE7_BIOHAZARD)!!
-        engine.activateLoadedPack(re7)
-        val jackHit = engine.matchOcrText("Welcome to the family, son!", ZoneGroup.SUBTITLE)
-        assertNotNull("Expected RE7 cue match", jackHit)
-        assertTrue(jackHit!!.cue.translatedText.contains("خانواده"))
-        assertNull("RDR2 line must NOT match when RE7 pack is active", engine.matchOcrText("We're running out of supplies, Dutch. Half the camp can barely walk.", ZoneGroup.SUBTITLE))
     }
 
     @Test
@@ -992,101 +720,6 @@ class OcrAndStabilityTest {
     }
 
     @Test
-    fun `sync engine v2 supports ocr confusion matching, binary timed search, multi-anchor lock and auto-learn`() {
-        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
-
-        val srt = """
-            1
-            00:00:05,000 --> 00:00:09,000
-            Come on, move forward now!
-            بیا، همین الان برو جلو!
-
-            2
-            00:00:12,000 --> 00:00:16,000
-            Watch the window on the left!
-            مراقب پنجره سمت چپ باش!
-
-            3
-            00:00:20,000 --> 00:00:24,000
-            Hold the line until backup arrives!
-            تا رسیدن نیروی کمکی خط رو نگه دار!
-        """.trimIndent()
-        engine.loadRawScriptForTest("sync_v2_test.srt", srt)
-
-        // OCR confusion folding ("rn" -> "m", "0" -> "o", "vv" -> "w", "1" -> "l")
-        val confusedMatch = engine.matchOcrText("C0rne on, rnove forward now!", ZoneGroup.SUBTITLE)
-        assertNotNull("OCR-confusion matcher should match 'C0rne on, rnove'", confusedMatch)
-        assertEquals("بیا، همین الان برو جلو!", confusedMatch!!.cue.translatedText)
-
-        val confusedMatch2 = engine.matchOcrText("vvatch the wind0w on the 1eft!", ZoneGroup.SUBTITLE)
-        assertNotNull("OCR-confusion matcher should match 'vvatch the wind0w on the 1eft!'", confusedMatch2)
-        assertEquals("مراقب پنجره سمت چپ باش!", confusedMatch2!!.cue.translatedText)
-
-        // Binary O(log N) timed lookup & multi-anchor clock lock across realistic playback cadence
-        assertEquals("مراقب پنجره سمت چپ باش!", engine.findTimedCueAtBinary(13_500L)?.translatedText)
-        assertNull(engine.findTimedCueAtBinary(10_500L))
-        val (locked1, conf1) = engine.recordTimedSyncAnchor(5_000L, wallNowMs = 105_100L)
-        assertFalse(locked1)
-        assertTrue(conf1 in 60..70)
-        val (locked2, conf2) = engine.recordTimedSyncAnchor(12_000L, wallNowMs = 112_250L)
-        assertTrue("Second coherent anchor must lock timeline", locked2)
-        assertTrue("Expected timeline lock confidence > 70%, got $conf2", conf2 >= 70)
-        // Cutscene skip (>4.5s jump) cleanly unlocks and re-anchors instead of clinging to stale drift
-        val (lockedAfterSkip, confAfterSkip) = engine.recordTimedSyncAnchor(20_000L, wallNowMs = 100_000L)
-        assertFalse("Cutscene skip should reset anchor window", lockedAfterSkip)
-        assertTrue(confAfterSkip < 70)
-
-        // Auto-learning live O(1) injection & disk persistence
-        val packId = com.example.engine.GameLibraryCatalog.PACK_RE8_VILLAGE
-        val re8Entry = com.example.engine.GameLibraryCatalog.findByPackId(packId)!!
-        com.example.engine.GamePackStoreRepository.installBuiltInGamePack(ctx, re8Entry).getOrThrow()
-        val loadedVillage = com.example.engine.GameSubtitlePackRepository.loadPackById(ctx, packId)!!
-        engine.activateLoadedPack(loadedVillage)
-
-        val injected = engine.appendAutoLearnedCue(
-            sourceText = "Shoot the red crystal on the ceiling!",
-            translatedText = "به کریستال قرمز روی سقف شلیک کن!",
-            groupHint = ZoneGroup.GUIDE
-        )
-        assertNotNull(injected)
-        assertEquals(1, engine.state.value.autoLearnedCount)
-        val instantHit = engine.matchOcrText("Shoot the red crystal on the ceiling!", ZoneGroup.GUIDE)
-        assertNotNull("Auto-learned cue must match immediately in 0ms", instantHit)
-        assertEquals("به کریستال قرمز روی سقف شلیک کن!", instantHit!!.cue.translatedText)
-
-        val persisted = com.example.engine.GamePackStoreRepository.persistAutoLearnedCue(
-            baseFilesDir = ctx.filesDir,
-            packId = packId,
-            sourceEn = "Shoot the red crystal on the ceiling!",
-            translatedFa = "به کریستال قرمز روی سقف شلیک کن!",
-            group = ZoneGroup.GUIDE
-        )
-        assertTrue(persisted)
-
-        // Remote catalog JSON parsing
-        val catalogJson = """
-            {
-              "packs": [
-                {
-                  "packId": "rdr2_full_community",
-                  "title": "Red Dead Redemption 2 Full",
-                  "titleFa": "رد دد ۲ کامل",
-                  "downloadUrl": "https://example.com/rdr2_fa.zip",
-                  "cueCount": 42000,
-                  "sizeMb": 14.2
-                }
-              ]
-            }
-        """.trimIndent()
-        val parsedItems = com.example.engine.GamePackStoreRepository.parseRemoteCatalogJson(catalogJson)
-        assertEquals(1, parsedItems.size)
-        assertEquals("rdr2_full_community", parsedItems.first().packId)
-        assertEquals(42000, parsedItems.first().cueCount)
-    }
-
-    @Test
     fun `speaker color formatter and game-aware translator prompt inject lore glossary and speaker styles`() {
         val parsed = com.example.engine.SpeakerColorFormatter.parseSpeakerLine("آرتور: سوار اسب شو داچ!")
         assertNotNull(parsed)
@@ -1106,12 +739,12 @@ class OcrAndStabilityTest {
             gameTitle = "Red Dead Redemption 2",
             zoneGroup = ZoneGroup.GUIDE
         )
-        assertTrue("Expected RDR2 lore glossary in prompt", prompt.systemInstruction.contains("دد آی"))
-        assertTrue("Expected Wild West tone directive in prompt", prompt.systemInstruction.contains("Wild West"))
+        assertTrue("Expected active game title in prompt", prompt.systemInstruction.contains("Red Dead Redemption 2"))
+        assertTrue("Expected gameplay guide zone directive in prompt", prompt.systemInstruction.contains("gameplay control/tutorial hint"))
     }
 
     @Test
-    fun `anti-flicker guards, suspicious ocr filter, predictive pack window, rockstar tsv and auto-learn blocklist work together`() {
+    fun `anti-flicker guards, suspicious ocr filter, predictive xsub window and tsv parsing work together`() {
         // 1. Suspicious OCR token detection & broken hyphen guard
         assertTrue(OcrTextPipeline.isSuspiciousOcrToken("3r-rup"))
         assertTrue(OcrTextPipeline.isSuspiciousOcrToken("h0me"))
@@ -1124,23 +757,16 @@ class OcrAndStabilityTest {
         assertTrue(OcrTextPipeline.suspiciousTokenRatio("Wait 3r-rup h0me") >= 0.35f)
         assertNull(OcrTextPipeline.cleanAndFilterOcrText("hello", "English"))
 
-        // 2. Auto-learn blocklist rejects GIST_* and suspicious OCR sources
-        assertTrue(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("GIST_HINT", "راهنما"))
-        assertTrue(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("Wait h0me now", "الان صبر کن"))
-        assertFalse(com.example.engine.SubtitleScriptEngine.isDisallowedForAutoLearn("Watch the left door!", "مراقب در سمت چپ باش!"))
-
-        // 3. Rockstar 4-column bilingual corpus TSV parser + 5-line predictive sequential window
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val engine = com.example.engine.SubtitleScriptEngine(scope)
+        // 2. Bilingual TSV parser + 5-line predictive sequential window
+        val engine = com.example.engine.SubtitleScriptEngine()
         val tsv = """
-            TableName	Hash	EnglishText	PersianText
-            PROLOGUE_DLG	0x01	Keep your head down behind the counter!	سرت رو پشت پیشخوان پایین نگه دار!
-            PROLOGUE_DLG	0x02	Wait until the security guard walks past.	صبر کن تا نگهبان رد بشه.
-            HELP_TUT	0x03	Hold R2 carefully to aim your weapon.	برای نشونه‌گیری، R2 رو با دقت نگه دار.
+            en	fa	zone
+            Keep your head down behind the counter!	سرت رو پشت پیشخوان پایین نگه دار!	subtitle
+            Wait until the security guard walks past.	صبر کن تا نگهبان رد بشه.	subtitle
+            Hold R2 carefully to aim your weapon.	برای نشونه‌گیری، R2 رو با دقت نگه دار.	guide
         """.trimIndent()
         val state = engine.loadRawScriptForTest("gtav_bilingual_corpus.tsv", tsv)
         assertEquals(3, state.totalCues)
-        assertEquals(com.example.engine.SubtitleScriptFormat.CSV_TSV, state.format)
 
         val firstHit = engine.matchOcrText("Keep your head down behind the counter!", ZoneGroup.SUBTITLE)
         assertNotNull(firstHit)
@@ -1153,11 +779,7 @@ class OcrAndStabilityTest {
         assertTrue(predictedHit!!.isInstantPackVerified)
         assertEquals("صبر کن تا نگهبان رد بشه.", predictedHit.cue.translatedText)
 
-        // Auto-learn injection must block GIST_* and broken OCR tokens
-        assertNull(engine.appendAutoLearnedCue("GIST_AUTO", "تست", ZoneGroup.SUBTITLE))
-        assertNull(engine.appendAutoLearnedCue("Broken 3r-rup line", "خط خراب", ZoneGroup.SUBTITLE))
-
-        // 4. TextStabilityCoordinator fade-out shrink guard & trigram jitter suppression
+        // 3. TextStabilityCoordinator fade-out shrink guard & trigram jitter suppression
         val coordinator = TextStabilityCoordinator()
         val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }
         assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the warehouse tonight.", 1500L, false, nowMs = 1000L))

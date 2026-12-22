@@ -25,8 +25,8 @@ data class BundledApkVersionInfo(
 object TvApkExporter {
     const val BUNDLED_TV_APK_ASSET = "XboxSub-TV.apk"
     const val OUTPUT_FILE_NAME = "XboxSub-TV.apk"
-    const val FALLBACK_TV_VERSION_CODE = 6
-    const val FALLBACK_TV_VERSION_NAME = "2.4.0"
+    const val FALLBACK_TV_VERSION_CODE = 8
+    const val FALLBACK_TV_VERSION_NAME = "2.6.0"
 
     fun isBundledApkAvailable(context: Context): Boolean {
         return try {

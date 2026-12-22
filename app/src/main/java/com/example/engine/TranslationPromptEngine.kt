@@ -82,23 +82,16 @@ object TranslationPromptEngine {
 
     fun buildZoneToneHint(zoneGroup: ZoneGroup, gameTitle: String): String {
         val cleanGame = gameTitle.trim().takeIf { it.isNotBlank() && it != "بازی عمومی" }
-        val catalogEntry = cleanGame?.let { GameLibraryCatalog.findByGameTitle(it) }
         val role = when (zoneGroup) {
             ZoneGroup.SUBTITLE -> "Spoken character dialogue (natural cinematic/colloquial Persian tone matching the speaker's emotion; keep speaker prefix like 'آرتور:' if present)"
             ZoneGroup.GUIDE -> "On-screen gameplay control/tutorial hint (short, punchy Persian gamer instruction)"
             ZoneGroup.OBJECTIVE -> "Mission objective, in-game letter/journal/document, or smartphone/SMS text (concise, fluent Persian)"
             ZoneGroup.FREE -> "In-game menu, numbered dialogue choices, sign, or UI notification (clean, crisp Persian; preserve separate lines for numbered choices)"
         }
-        return buildString {
-            if (cleanGame != null) {
-                append("Game: ").append(cleanGame)
-                if (catalogEntry != null) {
-                    append(" | Style: ").append(catalogEntry.aiToneDirective)
-                }
-                append(" | Zone: ").append(role)
-            } else {
-                append("Zone: ").append(role)
-            }
+        return if (cleanGame != null) {
+            "Game: $cleanGame | Zone: $role"
+        } else {
+            "Zone: $role"
         }
     }
 
@@ -186,12 +179,6 @@ object TranslationPromptEngine {
             parts.add(
                 "Gaming glossary: Quest=مأموریت، Objective=هدف مأموریت، Checkpoint=چک‌پوینت، Loot=غنائم، Stamina=استقامت، Shield=سپر، Inventory=کوله‌پشتی، Respawn=بازگشت، Continue=ادامه، Settings=تنظیمات."
             )
-            val catalog = GameLibraryCatalog.findByGameTitle(gameTitle)
-            if (catalog != null && catalog.gameGlossary.isNotEmpty()) {
-                val loreTerms = catalog.gameGlossary.entries.take(16)
-                    .joinToString("، ") { "${it.key}=${it.value}" }
-                parts.add("${catalog.title} lore glossary: $loreTerms.")
-            }
         }
         val persianEntries = customGlossary
             .filter { entry ->

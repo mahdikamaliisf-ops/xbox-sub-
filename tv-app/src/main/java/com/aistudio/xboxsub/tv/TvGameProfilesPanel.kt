@@ -24,12 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -106,10 +104,10 @@ fun TvGameProfilesPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Bookmark,
+                            imageVector = TvIcons.Bookmark,
                             contentDescription = null,
                             tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "پروفایل‌های اختصاصی هر بازی",
@@ -150,7 +148,7 @@ fun TvGameProfilesPanel(
                         )
                         TvFocusButton(
                             text = "ذخیره روی فعال",
-                            icon = Icons.Default.Save,
+                            icon = TvIcons.Save,
                             accentColor = CyberCyan,
                             testTag = "tv_update_active_profile_btn",
                             onClick = { onUpdateProfile(activeProfile.id) }
@@ -349,7 +347,7 @@ private fun TvGameProfileCard(
                 )
                 TvFocusButton(
                     text = "به‌روزرسانی",
-                    icon = Icons.Default.Save,
+                    icon = TvIcons.Save,
                     accentColor = CyberCyan,
                     onClick = onOverwrite,
                     modifier = Modifier.weight(1f)
@@ -499,7 +497,7 @@ private fun TvProfileNameDialog(
         confirmButton = {
             TvFocusButton(
                 text = confirmLabel,
-                icon = Icons.Default.Save,
+                icon = TvIcons.Save,
                 accentColor = palette.accent,
                 testTag = "tv_confirm_profile_dialog_btn",
                 onClick = {

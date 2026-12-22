@@ -16,7 +16,6 @@ import com.example.model.CaptureMode
 import com.example.model.DisplayDestination
 import com.example.model.GameZoneProfile
 import com.example.model.OperationStatus
-import com.example.model.PackTranslationPolicy
 import com.example.model.TargetLanguageOption
 import com.example.model.TvGroupLayoutSpec
 import com.example.model.ZoneConfig
@@ -24,6 +23,7 @@ import com.example.model.ZoneGroup
 import com.example.service.FloatingOverlayService
 import com.example.service.OverlayBridge
 import com.example.service.OverlayUiPayload
+import com.example.service.OverlayXsubItem
 import com.example.service.ScreenCaptureBridge
 import com.example.service.ScreenCaptureService
 import java.util.concurrent.ConcurrentHashMap
@@ -65,8 +65,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     val networkDiscovery = NetworkDiscoveryManager(appContext, tvHttpClient)
     val adbClient = AdbProtocolClient(appContext)
     val stability = TextStabilityCoordinator()
-    val subtitleScriptEngine = SubtitleScriptEngine(runtimeScope)
-    val gameAutoDetector = GameAutoDetector()
+    val subtitleScriptEngine = SubtitleScriptEngine()
     val xboxAuthManager = MicrosoftXboxAuthManager(appContext, runtimeScope)
 
     val settings: StateFlow<AppSettingsState> = prefsRepo.settingsFlow
@@ -103,15 +102,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     private val _ttsDiagnosticMessage = MutableStateFlow("")
     val ttsDiagnosticMessage: StateFlow<String> = _ttsDiagnosticMessage.asStateFlow()
 
-    private val _remoteCatalogItems = MutableStateFlow<List<RemoteGamePackCatalogItem>>(emptyList())
-    val remoteCatalogItems: StateFlow<List<RemoteGamePackCatalogItem>> = _remoteCatalogItems.asStateFlow()
-
-    private val _isStoreBusy = MutableStateFlow(false)
-    val isStoreBusy: StateFlow<Boolean> = _isStoreBusy.asStateFlow()
-
-    private val _storeStatusMessageFa = MutableStateFlow("")
-    val storeStatusMessageFa: StateFlow<String> = _storeStatusMessageFa.asStateFlow()
-
     private val lastCameraFrameProcessedMs = AtomicLong(0L)
     private val lastTranslatedHashByZone = ConcurrentHashMap<Int, String>()
     private val latestSequenceByZone = ConcurrentHashMap<Int, Long>()
@@ -142,35 +132,52 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
     init {
         runtimeScope.launch(Dispatchers.IO) {
-            val defaultGtaPack = subtitleScriptEngine.seedDefaultGtaVPackIfNeeded(appContext)
-            subtitleScriptEngine.refreshInstalledPacks(appContext)
+            subtitleScriptEngine.refreshLibrary(appContext)
             val s = settings.value
-            translationManager.refreshMlKitModelStatus(s.sourceLanguage, s.targetLanguage)
+            if (s.activeXsubGameId.isNotBlank()) {
+                subtitleScriptEngine.loadGameById(
+                    context = appContext,
+                    gameId = s.activeXsubGameId,
+                    enabled = s.isXsubModeEnabled
+                )
+            } else {
+                subtitleScriptEngine.setEnabled(s.isXsubModeEnabled)
+            }
+            if (!s.isXsubModeEnabled) {
+                translationManager.refreshMlKitModelStatus(s.sourceLanguage, s.targetLanguage)
+            }
             if (s.ttsEnabled) {
                 ttsManager.warmUp(s.voiceGender, s.ttsEngineMode)
             } else {
-                // Pre-warm local system TTS silently so enabling it or tapping Test is instantaneous
                 ttsManager.warmUp(s.voiceGender, com.example.model.TtsEngineMode.OFFLINE_LOCAL)
-            }
-            // Restore active profile's dedicated game subtitle pack folder if linked;
-            // if none is active yet and bundled GTA V starter pack is ready, activate it for immediate testing.
-            val activeProf = gameProfiles.value.firstOrNull { it.id == s.activeGameProfileId }
-            if (activeProf != null && activeProf.hasLinkedPack) {
-                subtitleScriptEngine.loadPackById(appContext, activeProf.linkedPackId)
-            } else if (defaultGtaPack != null && !subtitleScriptEngine.state.value.isLoaded) {
-                subtitleScriptEngine.activateLoadedPack(defaultGtaPack)
             }
         }
 
         runtimeScope.launch {
             settings.collectLatest { s ->
                 ScreenCaptureBridge.minIntervalMs = s.ocrScanIntervalMs.coerceIn(40L, 500L)
+                subtitleScriptEngine.setEnabled(s.isXsubModeEnabled)
                 OverlayBridge.updatePayload {
                     it.copy(
                         settings = s,
-                        activeGameProfileId = s.activeGameProfileId
+                        activeGameProfileId = s.activeGameProfileId,
+                        isXsubModeEnabled = s.isXsubModeEnabled,
+                        activeXsubGameId = s.activeXsubGameId
                     )
                 }
+            }
+        }
+
+        runtimeScope.launch {
+            subtitleScriptEngine.documents.collectLatest { docs ->
+                val items = docs.map { doc ->
+                    OverlayXsubItem(
+                        gameId = doc.gameId,
+                        gameName = doc.gameName,
+                        cueCount = doc.cueCount
+                    )
+                }
+                OverlayBridge.updatePayload { it.copy(xsubDocuments = items) }
             }
         }
 
@@ -196,7 +203,12 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                     isScreenCapturing = capturing,
                     isLiveOcrRunning = liveOcr,
                     gameProfiles = gameProfiles.value,
-                    activeGameProfileId = settings.value.activeGameProfileId
+                    activeGameProfileId = settings.value.activeGameProfileId,
+                    isXsubModeEnabled = settings.value.isXsubModeEnabled,
+                    activeXsubGameId = settings.value.activeXsubGameId,
+                    xsubDocuments = subtitleScriptEngine.documents.value.map { doc ->
+                        OverlayXsubItem(doc.gameId, doc.gameName, doc.cueCount)
+                    }
                 )
             }.collectLatest { nextPayload ->
                 OverlayBridge.updatePayload { current ->
@@ -206,7 +218,10 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                         isZoneEditMode = current.isZoneEditMode,
                         showZoneFramesOnScreen = nextPayload.showZoneFramesOnScreen || current.isZoneEditMode,
                         gameProfiles = gameProfiles.value,
-                        activeGameProfileId = current.settings.activeGameProfileId
+                        activeGameProfileId = current.settings.activeGameProfileId,
+                        isXsubModeEnabled = current.settings.isXsubModeEnabled,
+                        activeXsubGameId = current.settings.activeXsubGameId,
+                        xsubDocuments = current.xsubDocuments
                     )
                 }
             }
@@ -257,6 +272,12 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         OverlayBridge.onToggleLiveScan = {
             setLiveOcrRunning(!_isLiveOcrRunning.value)
         }
+        OverlayBridge.onToggleXsubMode = { enabled ->
+            setXsubModeEnabled(enabled)
+        }
+        OverlayBridge.onSelectXsubGame = { gameId ->
+            selectXsubGame(gameId, enableMode = true)
+        }
         OverlayBridge.onPhoneBoxMoved = { xPct, yPct ->
             updateSettings { it.copy(phoneBoxXPercent = xPct, phoneBoxYPercent = yPct) }
         }
@@ -270,27 +291,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         OverlayBridge.onStopAllRequested = {
             OverlayBridge.updatePayload { it.copy(isZoneEditMode = false) }
             stopAllCaptureAndOverlays()
-        }
-
-        subtitleScriptEngine.onTimedCueChanged = { group, persianText ->
-            runtimeScope.launch {
-                val cfg = settings.value
-                val targetZone = zones.value.firstOrNull { it.group == group } ?: zones.value.first()
-                if (persianText.isNullOrBlank()) {
-                    clearZoneOutput(targetZone)
-                } else {
-                    val seq = stability.nextManualSequence()
-                    deliverTranslatedSubtitle(
-                        zone = targetZone,
-                        cleanSource = "[اسکریپت زمان‌بندی‌شده]",
-                        translatedText = persianText,
-                        sequence = seq,
-                        shouldSpeak = cfg.ttsEnabled && (group == ZoneGroup.SUBTITLE || group == ZoneGroup.FREE),
-                        settingsSnapshot = cfg,
-                        enforceLatestSequence = false
-                    )
-                }
-            }
         }
     }
 
@@ -373,9 +373,11 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 if (!_isLiveOcrRunning.value) break
                 val idleMs = System.currentTimeMillis() - lastActivityTimestampMs.get()
                 if (idleMs >= 18_000L) {
-                    translationManager.resetTransientCooldowns()
                     lastZoneVisualFingerprint.clear()
-                    translationManager.warmUpOnlineConnection()
+                    if (!settings.value.isXsubModeEnabled) {
+                        translationManager.resetTransientCooldowns()
+                        translationManager.warmUpOnlineConnection()
+                    }
                 }
             }
         }
@@ -390,18 +392,24 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         _isLiveOcrRunning.value = running
         _operationStatus.value = if (running) OperationStatus.PREPARING else OperationStatus.IDLE
         _statusBannerMessage.value = if (running) {
-            "اسکن زنده OCR در حال پردازش فریم‌ها..."
+            if (settings.value.isXsubModeEnabled) {
+                "حالت آفلاین XSUB فعال است • مترجم خاموش • در حال تطبیق سریع OCR..."
+            } else {
+                "اسکن زنده OCR در حال پردازش فریم‌ها..."
+            }
         } else {
             "اسکن زنده متوقف شد."
         }
         if (running) {
             lastActivityTimestampMs.set(System.currentTimeMillis())
             lastZoneVisualFingerprint.clear()
-            translationManager.resetTransientCooldowns()
             acquireLiveOcrWakeLock()
             startIdleKeepaliveLoop()
-            runtimeScope.launch(Dispatchers.IO) {
-                translationManager.warmUpOnlineConnection()
+            if (!settings.value.isXsubModeEnabled) {
+                translationManager.resetTransientCooldowns()
+                runtimeScope.launch(Dispatchers.IO) {
+                    translationManager.warmUpOnlineConnection()
+                }
             }
             if (settings.value.ttsEnabled) {
                 ttsManager.warmUp(settings.value.voiceGender, settings.value.ttsEngineMode)
@@ -501,298 +509,160 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         return gameProfiles.value.firstOrNull { it.id == activeId }
     }
 
-    /**
-     * Imports a ZIP, RAR, or standalone console subtitle file into its own dedicated per-game folder,
-     * automatically creates (or updates) a dedicated linked [GameZoneProfile] pointing to that folder,
-     * and activates it immediately for a seamless console-mod experience.
-     */
-    suspend fun importGameSubtitlePack(
+    // ==================== XSUB OFFLINE BILINGUAL LIBRARY ====================
+
+    fun setXsubModeEnabled(enabled: Boolean) {
+        val current = settings.value
+        val activeGameId = current.activeXsubGameId
+        lastTranslatedHashByZone.clear()
+        stability.resetAll()
+        subtitleScriptEngine.setEnabled(enabled)
+        updateSettings { it.copy(isXsubModeEnabled = enabled) }
+        if (enabled) {
+            if (activeGameId.isNotBlank() && !subtitleScriptEngine.state.value.isLoaded) {
+                runtimeScope.launch(Dispatchers.IO) {
+                    val res = subtitleScriptEngine.loadGameById(appContext, activeGameId, enabled = true)
+                    val loaded = res.getOrNull()
+                    _statusBannerMessage.value = if (loaded != null) {
+                        "حالت آفلاین XSUB فعال شد • «${loaded.header.gameName}» (${loaded.entries.size} خط) • مترجم خاموش"
+                    } else {
+                        "حالت آفلاین XSUB فعال شد (مترجم خاموش) • یک فایل XSUB یا TSV انتخاب کنید."
+                    }
+                }
+            } else {
+                val activeName = subtitleScriptEngine.state.value.activeGameName
+                val count = subtitleScriptEngine.state.value.totalCues
+                _statusBannerMessage.value = if (activeName.isNotBlank() && count > 0) {
+                    "حالت آفلاین XSUB فعال شد • «$activeName» ($count خط) • مترجم خاموش"
+                } else {
+                    "حالت آفلاین XSUB فعال شد (مترجم خاموش) • یک بازی XSUB وارد یا انتخاب کنید."
+                }
+            }
+        } else {
+            _statusBannerMessage.value = "حالت XSUB خاموش شد؛ مترجم آنلاین/زنده دوباره فعال است."
+        }
+    }
+
+    fun selectXsubGame(gameId: String, enableMode: Boolean = true) {
+        runtimeScope.launch(Dispatchers.IO) {
+            lastTranslatedHashByZone.clear()
+            stability.resetAll()
+            val res = subtitleScriptEngine.loadGameById(appContext, gameId, enabled = enableMode)
+            res.onSuccess { doc ->
+                updateSettings {
+                    it.copy(
+                        activeXsubGameId = doc.header.gameId,
+                        isXsubModeEnabled = enableMode,
+                        currentGameTitle = doc.header.gameName
+                    )
+                }
+                _operationStatus.value = OperationStatus.SUCCESS
+                _statusBannerMessage.value = if (enableMode) {
+                    "آفلاین XSUB فعال • «${doc.header.gameName}» (${doc.entries.size} خط) • مترجم خاموش"
+                } else {
+                    "فایل XSUB «${doc.header.gameName}» (${doc.entries.size} خط) انتخاب شد."
+                }
+            }.onFailure { err ->
+                _statusBannerMessage.value = err.message ?: "خطا در بارگذاری فایل XSUB"
+            }
+        }
+    }
+
+    fun clearActiveXsubDocument() {
+        subtitleScriptEngine.clearActiveDocument()
+        lastTranslatedHashByZone.clear()
+        stability.resetAll()
+        updateSettings { it.copy(activeXsubGameId = "", isXsubModeEnabled = false) }
+        _statusBannerMessage.value = "فایل XSUB فعال بسته شد و مترجم زنده فعال گردید."
+    }
+
+    suspend fun importXsubFromUri(
         uri: Uri,
         preferredGameName: String? = null
-    ): Result<LoadedGameSubtitlePack> {
-        val importResult = subtitleScriptEngine.importPackFromUri(appContext, uri, preferredGameName)
-        importResult.onSuccess { loaded ->
-            val summary = loaded.summary
-            val currentSettings = settings.value
-            val currentPhoneZones = zones.value
-            val liveTvLayouts: List<TvGroupLayoutSpec> = if (currentSettings.tvIpAddress.isNotBlank()) {
-                val wifi = resolveCachedWifiNetwork()
-                tvHttpClient.fetchTvGroupLayouts(currentSettings.tvIpAddress.trim(), currentSettings.tvHttpPort, wifi)
-                    .getOrNull()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: TvGroupLayoutSpec.defaults()
-            } else {
-                TvGroupLayoutSpec.defaults()
-            }
-
-            // If >=60% of lines in the imported pack are bilingual EN+FA, default to pure console-mod PACK_ONLY
-            // (zero wasted live translation), otherwise default to PACK_FIRST_THEN_LIVE. User can flip with 1 tap!
-            val bilingualRatio = if (summary.totalCues > 0) {
-                summary.bilingualCues.toFloat() / summary.totalCues.toFloat()
-            } else 0f
-            val defaultPolicy = if (summary.bilingualCues >= 20 && bilingualRatio >= 0.60f) {
-                PackTranslationPolicy.PACK_ONLY
-            } else {
-                PackTranslationPolicy.PACK_FIRST_THEN_LIVE
-            }
-
-            val profileId = "pack_${summary.packId}"
-            val sectionsSummary = summary.buildSectionsSummaryFa()
-            val linkedProfile = GameZoneProfile(
-                id = profileId,
-                name = summary.gameName,
-                subtitleFa = "پوشه اختصاصی: $sectionsSummary • ${defaultPolicy.shortTitleFa}",
-                isBuiltIn = false,
-                phoneZones = currentPhoneZones,
-                tvLayouts = liveTvLayouts,
-                linkedPackId = summary.packId,
-                packFolderName = summary.folderName,
-                packCueCount = summary.totalCues,
-                packSectionsSummary = sectionsSummary,
-                packTranslationPolicy = defaultPolicy
-            )
-            val nextCustom = gameProfiles.value.filter { !it.isBuiltIn && it.id != profileId } + linkedProfile
-            prefsRepo.saveGameProfiles(nextCustom)
+    ): Result<XsubDocument> {
+        val result = subtitleScriptEngine.importFromUri(appContext, uri, preferredGameName)
+        result.onSuccess { doc ->
+            lastTranslatedHashByZone.clear()
+            stability.resetAll()
             updateSettings {
                 it.copy(
-                    activeGameProfileId = profileId,
-                    currentGameTitle = summary.gameName
+                    activeXsubGameId = doc.header.gameId,
+                    isXsubModeEnabled = true,
+                    currentGameTitle = doc.header.gameName
                 )
             }
-            translationManager.clearCache()
-            lastTranslatedHashByZone.clear()
-            stability.resetAll()
             _operationStatus.value = OperationStatus.SUCCESS
             _statusBannerMessage.value =
-                "بسته «${summary.gameName}» (${summary.totalCues} خط در پوشه جداگانه) وارد شد و پروفایل اختصاصی آن فعال گردید ✓"
+                "فایل «${doc.header.gameName}.xsub» (${doc.entries.size} خط) وارد و حالت آفلاین فعال شد ✓"
+        }.onFailure { err ->
+            _statusBannerMessage.value = err.message ?: "خطا در وارد کردن فایل XSUB / TSV"
         }
-        return importResult
+        return result
     }
 
-    fun setProfilePackPolicy(profileId: String, policy: PackTranslationPolicy) {
-        runtimeScope.launch(Dispatchers.IO) {
-            val all = gameProfiles.value
-            val target = all.firstOrNull { it.id == profileId } ?: return@launch
-            if (target.isBuiltIn && !target.hasLinkedPack) return@launch
-            val updated = target.copy(
-                packTranslationPolicy = policy,
-                subtitleFa = if (target.packSectionsSummary.isNotBlank()) {
-                    "پوشه اختصاصی: ${target.packSectionsSummary} • ${policy.shortTitleFa}"
-                } else {
-                    policy.shortTitleFa
-                }
-            )
-            // Persist custom profiles + any built-in linked profile override (e.g., GTA V default pack policy)
-            val persistedList = all.filter { !it.isBuiltIn || it.id == profileId }
-                .map { if (it.id == profileId) updated else it }
-            prefsRepo.saveGameProfiles(persistedList)
-            if (settings.value.activeGameProfileId == profileId) {
-                subtitleScriptEngine.setEnabled(policy != PackTranslationPolicy.LIVE_ONLY)
-                lastTranslatedHashByZone.clear()
-                stability.resetAll()
+    suspend fun createEmptyXsubGame(
+        gameName: String,
+        author: String = ""
+    ): Result<XsubDocument> {
+        val result = subtitleScriptEngine.createEmptyGame(appContext, gameName, author)
+        result.onSuccess { doc ->
+            updateSettings {
+                it.copy(
+                    activeXsubGameId = doc.header.gameId,
+                    isXsubModeEnabled = true,
+                    currentGameTitle = doc.header.gameName
+                )
             }
-            _statusBannerMessage.value = "سیاست پروفایل «${target.name}» روی «${policy.titleFa}» تنظیم شد."
-        }
-    }
-
-    suspend fun saveEditedPackCues(
-        packId: String,
-        updatedCues: List<SubtitleScriptCue>
-    ): Result<LoadedGameSubtitlePack> {
-        val result = subtitleScriptEngine.saveEditedPackCues(appContext, packId, updatedCues)
-        result.onSuccess {
-            lastTranslatedHashByZone.clear()
-            stability.resetAll()
-            _statusBannerMessage.value = "تغییرات مخزن زیرنویس (${it.summary.totalCues} خط) ذخیره و اعمال شد ✓"
+            _statusBannerMessage.value = "فایل جدید «${doc.header.gameName}.xsub» ساخته و فعال شد."
+        }.onFailure { err ->
+            _statusBannerMessage.value = err.message ?: "خطا در ساخت فایل XSUB"
         }
         return result
     }
 
-    suspend fun savePackRawFileAndReload(
-        packId: String,
-        relativePath: String,
-        newContent: String
-    ): Result<LoadedGameSubtitlePack> {
-        val result = subtitleScriptEngine.savePackRawFileAndReload(appContext, packId, relativePath, newContent)
-        result.onSuccess {
+    suspend fun saveXsubDocument(doc: XsubDocument): Result<XsubDocument> {
+        val result = subtitleScriptEngine.saveDocument(appContext, doc, reactivateIfSame = true)
+        result.onSuccess { saved ->
             lastTranslatedHashByZone.clear()
             stability.resetAll()
-            _statusBannerMessage.value = "فایل «$relativePath» ذخیره و مخزن بازسازی شد (${it.summary.totalCues} خط) ✓"
+            if (settings.value.activeXsubGameId == saved.header.gameId) {
+                updateSettings { it.copy(currentGameTitle = saved.header.gameName) }
+            }
+            _statusBannerMessage.value =
+                "فایل «${saved.header.gameName}.xsub» (${saved.entries.size} خط) ذخیره شد ✓"
+        }.onFailure { err ->
+            _statusBannerMessage.value = err.message ?: "خطا در ذخیره فایل XSUB"
         }
         return result
     }
 
-    suspend fun deletePackRawFileAndReload(
-        packId: String,
-        relativePath: String
-    ): Result<LoadedGameSubtitlePack> {
-        val result = subtitleScriptEngine.deletePackRawFileAndReload(appContext, packId, relativePath)
-        result.onSuccess {
-            lastTranslatedHashByZone.clear()
-            stability.resetAll()
-            _statusBannerMessage.value = "فایل «$relativePath» حذف و مخزن بازسازی شد."
+    fun deleteXsubDocument(gameId: String) {
+        runtimeScope.launch(Dispatchers.IO) {
+            subtitleScriptEngine.deleteDocument(appContext, gameId)
+            if (settings.value.activeXsubGameId == gameId) {
+                updateSettings { it.copy(activeXsubGameId = "", isXsubModeEnabled = false) }
+            }
+            _statusBannerMessage.value = "فایل XSUB حذف شد."
         }
-        return result
     }
 
-    suspend fun restoreDefaultGtaVPack(): Result<LoadedGameSubtitlePack> {
-        val res = subtitleScriptEngine.restoreDefaultGtaVPack(appContext)
-        res.onSuccess { loaded ->
-            applyGameProfile(GameZoneProfile.ID_GTA_V)
-            _statusBannerMessage.value = "مخزن پیش‌فرض فارسی GTA V (${loaded.summary.totalCues} خط) بازیابی و فعال شد ✓"
+    suspend fun exportXsubToUri(
+        gameId: String,
+        targetUri: Uri,
+        asTsv: Boolean
+    ): Result<Int> {
+        val res = subtitleScriptEngine.exportToUri(appContext, gameId, targetUri, asTsv)
+        res.onSuccess { count ->
+            val ext = if (asTsv) "tsv" else "xsub"
+            _statusBannerMessage.value = "خروجی .$ext با $count خط دیالوگ ذخیره شد ✓"
+        }.onFailure { err ->
+            _statusBannerMessage.value = err.message ?: "خطا در ذخیره خروجی فایل"
         }
         return res
     }
 
-    suspend fun installBuiltInGamePack(
-        packId: String,
-        activateAfter: Boolean = true
-    ): Result<LoadedGameSubtitlePack> {
-        val catalog = GameLibraryCatalog.findByPackId(packId)
-            ?: return Result.failure(IllegalArgumentException("بازی داخلی با شناسه «$packId» یافت نشد."))
-        _isStoreBusy.value = true
-        return try {
-            val res = withContext(Dispatchers.IO) {
-                GamePackStoreRepository.installBuiltInGamePack(appContext, catalog)
-            }
-            res.onSuccess { loaded ->
-                subtitleScriptEngine.refreshInstalledPacks(appContext)
-                if (activateAfter) {
-                    applyGameProfile(catalog.profileId)
-                }
-                _storeStatusMessageFa.value = "بسته «${loaded.summary.gameName}» (${loaded.summary.totalCues} خط در پوشه اختصاصی) نصب و آماده شد ✓"
-                _statusBannerMessage.value = _storeStatusMessageFa.value
-            }.onFailure { err ->
-                _storeStatusMessageFa.value = "خطا در نصب بسته داخلی: ${err.message}"
-            }
-            res
-        } finally {
-            _isStoreBusy.value = false
-        }
-    }
-
-    suspend fun installAllBuiltInGamePacks(): List<LoadedGameSubtitlePack> {
-        _isStoreBusy.value = true
-        return try {
-            _storeStatusMessageFa.value = "در حال نصب و به‌روزرسانی هر ۸ بازی در پوشه‌های جداگانه..."
-            val installed = withContext(Dispatchers.IO) {
-                GamePackStoreRepository.installAllBuiltInPacks(appContext, overwriteExisting = true)
-            }
-            subtitleScriptEngine.refreshInstalledPacks(appContext)
-            // Reload currently active pack if it was upgraded in place
-            val activePackId = subtitleScriptEngine.state.value.activePackId
-            if (activePackId.isNotBlank()) {
-                subtitleScriptEngine.loadPackById(appContext, activePackId)
-            }
-            val totalLines = installed.sumOf { it.summary.totalCues }
-            _storeStatusMessageFa.value =
-                "هر ${installed.size} بازی در پوشه‌های مستقل نصب و به‌روز شدند ($totalLines خط کاربردی آماده) ✓"
-            _statusBannerMessage.value = _storeStatusMessageFa.value
-            installed
-        } finally {
-            _isStoreBusy.value = false
-        }
-    }
-
-    suspend fun fetchRemotePackCatalog(catalogUrl: String): Result<List<RemoteGamePackCatalogItem>> {
-        val cleanUrl = catalogUrl.trim()
-        if (cleanUrl.isBlank()) {
-            return Result.failure(IllegalArgumentException("آدرس کاتالوگ آنلاین خالی است."))
-        }
-        _isStoreBusy.value = true
-        return try {
-            updateSettings { it.copy(remotePackCatalogUrl = cleanUrl) }
-            val res = GamePackStoreRepository.fetchRemoteCatalog(cleanUrl)
-            res.onSuccess { items ->
-                _remoteCatalogItems.value = items
-                _storeStatusMessageFa.value = "${items.size} بسته زیرنویس از مخزن آنلاین بارگذاری شد ✓"
-            }.onFailure { err ->
-                _storeStatusMessageFa.value = err.message ?: "خطا در دریافت کاتالوگ آنلاین."
-            }
-            res
-        } finally {
-            _isStoreBusy.value = false
-        }
-    }
-
-    suspend fun downloadAndInstallRemotePack(
-        downloadUrl: String,
-        preferredGameName: String = ""
-    ): Result<LoadedGameSubtitlePack> {
-        _isStoreBusy.value = true
-        return try {
-            _storeStatusMessageFa.value = "در حال دانلود و استخراج بسته زیرنویس..."
-            val res = GamePackStoreRepository.downloadAndInstallPackFromUrl(
-                context = appContext,
-                downloadUrl = downloadUrl,
-                preferredGameName = preferredGameName
-            )
-            res.onSuccess { loaded ->
-                subtitleScriptEngine.activateLoadedPack(loaded)
-                subtitleScriptEngine.refreshInstalledPacks(appContext)
-                val summary = loaded.summary
-                val sections = summary.buildSectionsSummaryFa()
-                val profileId = "pack_${summary.packId}"
-                val existingProfile = gameProfiles.value.firstOrNull { it.id == profileId || it.linkedPackId == summary.packId }
-                val newProfile = (existingProfile ?: GameZoneProfile(
-                    id = profileId,
-                    name = summary.gameName,
-                    isBuiltIn = false,
-                    phoneZones = zones.value,
-                    tvLayouts = TvGroupLayoutSpec.defaults()
-                )).copy(
-                    name = summary.gameName,
-                    subtitleFa = "پوشه اختصاصی: $sections • دانلود آنلاین",
-                    linkedPackId = summary.packId,
-                    packFolderName = "game_subtitle_packs/${summary.packId}",
-                    packCueCount = summary.totalCues,
-                    packSectionsSummary = sections,
-                    packTranslationPolicy = existingProfile?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE
-                )
-                val customOnly = gameProfiles.value
-                    .filterNot { it.isBuiltIn || it.id == newProfile.id } + newProfile
-                prefsRepo.saveGameProfiles(customOnly)
-                updateSettings {
-                    it.copy(
-                        activeGameProfileId = newProfile.id,
-                        currentGameTitle = summary.gameName
-                    )
-                }
-                lastTranslatedHashByZone.clear()
-                stability.resetAll()
-                _storeStatusMessageFa.value =
-                    "بسته «${summary.gameName}» (${summary.totalCues} خط) دانلود و در پوشه اختصاصی فعال شد ✓"
-                _statusBannerMessage.value = _storeStatusMessageFa.value
-            }.onFailure { err ->
-                _storeStatusMessageFa.value = err.message ?: "خطا در دانلود یا استخراج بسته."
-            }
-            res
-        } finally {
-            _isStoreBusy.value = false
-        }
-    }
-
-    fun deleteGameSubtitlePack(packId: String) {
-        runtimeScope.launch(Dispatchers.IO) {
-            subtitleScriptEngine.deletePack(appContext, packId)
-            val remainingCustom = gameProfiles.value.filter { !it.isBuiltIn && it.linkedPackId != packId }
-            prefsRepo.saveGameProfiles(remainingCustom)
-            val active = gameProfiles.value.firstOrNull { it.id == settings.value.activeGameProfileId }
-            if (active?.linkedPackId == packId) {
-                updateSettings {
-                    it.copy(
-                        activeGameProfileId = GameZoneProfile.ID_STANDARD,
-                        currentGameTitle = "بازی عمومی"
-                    )
-                }
-            }
-            _statusBannerMessage.value = "پوشه مخزن زیرنویس بازی و پروفایل متصل آن حذف شد."
-        }
-    }
-
     /**
-     * Applies a saved Game Profile to BOTH Phone OCR zones and TV overlay box coordinates/sizes,
-     * AND automatically switches the active game subtitle pack folder & translation policy!
+     * Applies a saved Game Profile to BOTH Phone OCR zones and TV overlay box coordinates/sizes.
      */
     fun applyGameProfile(profileId: String) {
         val profile = gameProfiles.value.firstOrNull { it.id == profileId } ?: return
@@ -807,7 +677,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             _zones.value = nextZones
         }
         val resolvedTitle = when {
-            profile.hasLinkedPack -> profile.name
             profile.id == GameZoneProfile.ID_GTA_V -> "GTA V"
             profile.id == GameZoneProfile.ID_STORY_RDR2 -> "Story / RDR2"
             !profile.isBuiltIn -> profile.name
@@ -821,37 +690,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         }
         runtimeScope.launch(Dispatchers.IO) {
             prefsRepo.saveZones(nextZones)
-
-            if (profile.hasLinkedPack) {
-                var loadRes = subtitleScriptEngine.loadPackById(appContext, profile.linkedPackId)
-                // If this is one of the 8 built-in catalog games and its isolated folder hasn't been extracted yet,
-                // extract it seamlessly on-demand so switching to ANY of the 8 games works instantaneously!
-                val catalogEntry = GameLibraryCatalog.findByPackId(profile.linkedPackId)
-                if (loadRes.isFailure && catalogEntry != null) {
-                    val seeded = GamePackStoreRepository.installBuiltInGamePack(
-                        context = appContext,
-                        entry = catalogEntry
-                    )
-                    if (seeded.isSuccess) {
-                        subtitleScriptEngine.refreshInstalledPacks(appContext)
-                        seeded.getOrNull()?.let { subtitleScriptEngine.activateLoadedPack(it) }
-                        loadRes = seeded
-                    }
-                }
-                subtitleScriptEngine.setEnabled(profile.packTranslationPolicy != PackTranslationPolicy.LIVE_ONLY)
-                val loadedCount = loadRes.getOrNull()?.summary?.totalCues ?: profile.packCueCount
-                _statusBannerMessage.value = if (loadRes.isSuccess) {
-                    "پروفایل «${profile.name}» فعال شد • پوشه مخزن بازی ($loadedCount خط) • ${profile.packTranslationPolicy.shortTitleFa}"
-                } else {
-                    "پروفایل «${profile.name}» اعمال شد (پوشه مخزن بازی یافت نشد؛ حالت زنده فعال است)."
-                }
-            } else {
-                // Switching to a standard/non-pack profile cleanly detaches any previously loaded game pack
-                if (subtitleScriptEngine.state.value.activePackId.isNotBlank()) {
-                    subtitleScriptEngine.clearScript()
-                }
-                _statusBannerMessage.value = "پروفایل «${profile.name}» روی کادرهای گوشی و تلویزیون اعمال شد."
-            }
+            _statusBannerMessage.value = "پروفایل «${profile.name}» روی کادرهای گوشی و تلویزیون اعمال شد."
 
             val s = settings.value
             val tvIp = s.tvIpAddress.trim()
@@ -870,7 +709,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
     /**
      * Saves current Phone 4 OCR zones + live TV 4 overlay box layouts (x, y, w, h) as a reusable Game Profile.
-     * If a game subtitle pack is currently loaded, links it to the saved profile automatically.
      */
     fun saveCurrentLayoutAsGameProfile(profileName: String) {
         val cleanName = profileName.trim().ifBlank { "پروفایل ${gameProfiles.value.size + 1}" }
@@ -884,7 +722,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                     ?.takeIf { it.isNotEmpty() }
                     ?: TvGroupLayoutSpec.defaults()
             } else {
-                // Mirror current phone zone geometries if TV is currently offline
                 currentPhoneZones.map { z ->
                     TvGroupLayoutSpec(
                         group = z.group,
@@ -897,23 +734,14 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 }
             }
 
-            val scriptSnap = subtitleScriptEngine.state.value
-            val currentActive = getActiveGameProfile()
             val newId = "custom_${System.currentTimeMillis()}"
             val newProfile = GameZoneProfile(
                 id = newId,
                 name = cleanName,
-                subtitleFa = if (scriptSnap.activePackId.isNotBlank()) {
-                    "پوشه اختصاصی: ${scriptSnap.activeSectionsSummary}"
-                } else "",
+                subtitleFa = "چیدمان ذخیره‌شده گوشی و تلویزیون",
                 phoneZones = currentPhoneZones,
                 tvLayouts = liveTvLayouts,
-                isBuiltIn = false,
-                linkedPackId = scriptSnap.activePackId,
-                packFolderName = scriptSnap.activeFolderName,
-                packCueCount = if (scriptSnap.activePackId.isNotBlank()) scriptSnap.totalCues else 0,
-                packSectionsSummary = scriptSnap.activeSectionsSummary,
-                packTranslationPolicy = currentActive?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE
+                isBuiltIn = false
             )
             val customOnly = gameProfiles.value.filterNot { it.isBuiltIn } + newProfile
             prefsRepo.saveGameProfiles(customOnly)
@@ -975,7 +803,11 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         acquireLiveOcrWakeLock()
         startIdleKeepaliveLoop()
         _operationStatus.value = OperationStatus.PREPARING
-        _statusBannerMessage.value = "ضبط زنده صفحه فعال است؛ در حال ترجمه و خوانش زیرنویس در پس‌زمینه..."
+        _statusBannerMessage.value = if (settings.value.isXsubModeEnabled) {
+            "ضبط زنده صفحه فعال است • حالت آفلاین XSUB (مترجم خاموش)..."
+        } else {
+            "ضبط زنده صفحه فعال است؛ در حال ترجمه و خوانش زیرنویس در پس‌زمینه..."
+        }
         if (settings.value.ttsEnabled) {
             ttsManager.warmUp(settings.value.voiceGender, settings.value.ttsEngineMode)
         }
@@ -1092,9 +924,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                         } finally {
                             cropped.recycle()
                         }
-                        if (!text.isNullOrBlank()) {
-                            subtitleScriptEngine.notifyVisualActivity(hasMotionOrText = true)
-                        }
                         Triple(zone, text, false)
                     }
                 }.awaitAll()
@@ -1110,9 +939,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         val delayMs = cfg.translationDelayMs.coerceIn(0L, 1200L)
         val settleDelayMs = delayMs.coerceAtLeast(TextStabilityCoordinator.DEFAULT_SETTLE_DELAY_MS)
         val needsConsensus = delayMs >= 200L
-        val activeProfileForProbe = getActiveGameProfile()
-        val packProbeEnabled = subtitleScriptEngine.state.value.isLoaded &&
-            (activeProfileForProbe?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE) != PackTranslationPolicy.LIVE_ONLY
+        val packProbeEnabled = cfg.isXsubModeEnabled && subtitleScriptEngine.state.value.isLoaded
 
         for ((zone, filteredText, skippedUnchanged) in recognizedResults) {
             if (skippedUnchanged) continue
@@ -1195,58 +1022,33 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         glossarySnapshot: List<GlossaryEntity>,
         enforceLatestSequence: Boolean
     ) {
-        // 0. Automatic Game & Scene Detection across all 8 AAA titles:
-        // If live OCR spots unmistakable signatures of another supported game (e.g. RDR2, RE Village, Tomb Raider),
-        // seamlessly switch profile & extract/activate its dedicated subtitle pack BEFORE matching this line!
-        if (settingsSnapshot.autoDetectGameEnabled) {
-            val currentPackId = subtitleScriptEngine.state.value.activePackId
-            val detected = gameAutoDetector.observeOcrText(
-                rawText = cleanEnglish,
-                currentActivePackId = currentPackId
-            )
-            if (detected != null && detected.entry.profileId != settingsSnapshot.activeGameProfileId) {
-                val entry = detected.entry
-                val existingLoaded = GameSubtitlePackRepository.loadPackById(appContext, entry.packId)
-                    ?: GamePackStoreRepository.installBuiltInGamePack(appContext, entry).getOrNull()
-                if (existingLoaded != null) {
-                    subtitleScriptEngine.refreshInstalledPacks(appContext)
-                    subtitleScriptEngine.activateLoadedPack(existingLoaded)
+        // STRICT OFFLINE XSUB MODE:
+        // When XSUB mode is ON, the live translator is COMPLETELY BYPASSED.
+        // Only lines matched in the active game's .xsub file are displayed; unknown text is silently ignored.
+        if (settingsSnapshot.isXsubModeEnabled) {
+            if (!subtitleScriptEngine.state.value.isLoaded) {
+                if (!enforceLatestSequence) {
+                    _statusBannerMessage.value = "حالت آفلاین XSUB روشن است اما هنوز هیچ فایل XSUB انتخاب نشده است."
                 }
-                applyGameProfile(entry.profileId)
-                _statusBannerMessage.value =
-                    "🎮 بازی «${entry.titleFa}» خودکار شناسایی شد و مخزن زیرنویس آن فعال گردید ✓"
+                return
             }
-        }
-
-        val activeProfile = getActiveGameProfile()
-        val packPolicy = if (activeProfile?.hasLinkedPack == true || subtitleScriptEngine.state.value.isLoaded) {
-            activeProfile?.packTranslationPolicy ?: PackTranslationPolicy.PACK_FIRST_THEN_LIVE
-        } else {
-            PackTranslationPolicy.LIVE_ONLY
-        }
-
-        // 1. Game Subtitle Pack / Console Ready-Made Script Lookup (<2ms native Persian!)
-        if (packPolicy != PackTranslationPolicy.LIVE_ONLY && subtitleScriptEngine.state.value.isLoaded) {
             val scriptMatch = subtitleScriptEngine.matchOcrText(cleanEnglish, zone.group)
             if (scriptMatch != null && scriptMatch.cue.translatedText.isNotBlank()) {
                 if (enforceLatestSequence && latestSequenceByZone[zone.id] != sequence) return
                 deliverTranslatedSubtitle(
                     zone = zone,
                     cleanSource = cleanEnglish,
-                    translatedText = scriptMatch.cue.translatedText,
+                    translatedText = scriptMatch.cue.formattedDisplayText(),
                     sequence = sequence,
                     shouldSpeak = shouldSpeak,
                     settingsSnapshot = settingsSnapshot,
                     enforceLatestSequence = enforceLatestSequence,
-                    statusOverride = "مخزن بازی ${zone.group.titleFa} (${(scriptMatch.confidence * 100).toInt()}٪ • 0ms)"
+                    statusOverride = "XSUB آفلاین • قانون ${scriptMatch.matchedRule.number} (${scriptMatch.matchLatencyUs}µs)"
                 )
-                return
+            } else if (!enforceLatestSequence) {
+                _statusBannerMessage.value = "این متن در فایل XSUB فعال پیدا نشد (مترجم خاموش است)."
             }
-            if (packPolicy == PackTranslationPolicy.PACK_ONLY) {
-                // Pure console-mod mode: never trigger live machine translation when line isn't in game pack
-                _statusBannerMessage.value = "حالت فقط مخزن بازی فعال است (متن جدیدی در پوشه بازی تطبیق نخورد)."
-                return
-            }
+            return
         }
 
         val result = translationManager.translate(
@@ -1265,8 +1067,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
         when (result) {
             is TranslationResult.Error -> {
-                // Clear cached hash & stability lock for this zone so the very next OCR frame
-                // automatically retries translating instead of permanently forgetting this sentence!
                 if (contentHash.isNotEmpty() && lastTranslatedHashByZone[zone.id] == contentHash) {
                     lastTranslatedHashByZone.remove(zone.id)
                     stability.invalidateZone(zone.id)
@@ -1275,33 +1075,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 _statusBannerMessage.value = result.reasonFa
             }
             is TranslationResult.Success -> {
-                // GlossaSub-style Auto-Learning Cache:
-                // Persist every successful live translation into the active game's isolated folder
-                // and inject it live into SubtitleScriptEngine so repeats render in 0ms offline!
-                val activePackId = subtitleScriptEngine.state.value.activePackId
-                if (settingsSnapshot.autoLearnEnabled &&
-                    activePackId.isNotBlank() &&
-                    cleanEnglish.length >= 4 &&
-                    result.translatedText.length >= 2 &&
-                    !SubtitleScriptEngine.isDisallowedForAutoLearn(cleanEnglish, result.translatedText)
-                ) {
-                    val learnedCue = subtitleScriptEngine.appendAutoLearnedCue(
-                        sourceText = cleanEnglish,
-                        translatedText = result.translatedText,
-                        groupHint = zone.group
-                    )
-                    if (learnedCue != null) {
-                        runtimeScope.launch(Dispatchers.IO) {
-                            GamePackStoreRepository.persistAutoLearnedCue(
-                                baseFilesDir = appContext.filesDir,
-                                packId = activePackId,
-                                sourceEn = cleanEnglish,
-                                translatedFa = result.translatedText,
-                                group = zone.group
-                            )
-                        }
-                    }
-                }
                 deliverTranslatedSubtitle(
                     zone = zone,
                     cleanSource = cleanEnglish,
@@ -1438,10 +1211,16 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     fun startScreenCapture(resultCode: Int, data: Intent) {
         _isLiveOcrRunning.value = true
         _operationStatus.value = OperationStatus.PREPARING
-        _statusBannerMessage.value = "ضبط زنده صفحه فعال شد؛ آماده خواندن متون بازی"
+        _statusBannerMessage.value = if (settings.value.isXsubModeEnabled) {
+            "ضبط زنده صفحه فعال شد • حالت آفلاین XSUB (مترجم خاموش)"
+        } else {
+            "ضبط زنده صفحه فعال شد؛ آماده خواندن متون بازی"
+        }
         lastZoneVisualFingerprint.clear()
-        runtimeScope.launch(Dispatchers.IO) {
-            translationManager.warmUpOnlineConnection()
+        if (!settings.value.isXsubModeEnabled) {
+            runtimeScope.launch(Dispatchers.IO) {
+                translationManager.warmUpOnlineConnection()
+            }
         }
         if (settings.value.ttsEnabled) {
             ttsManager.warmUp(settings.value.voiceGender, settings.value.ttsEngineMode)

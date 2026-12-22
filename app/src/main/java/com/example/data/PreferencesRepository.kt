@@ -69,9 +69,8 @@ class PreferencesRepository(private val context: Context) {
         val SAVE_RAW_HISTORY = booleanPreferencesKey("save_raw_history")
         val CURRENT_GAME_TITLE = stringPreferencesKey("current_game_title")
         val ACTIVE_GAME_PROFILE_ID = stringPreferencesKey("active_game_profile_id")
-        val AUTO_DETECT_GAME = booleanPreferencesKey("auto_detect_game_enabled")
-        val AUTO_LEARN_ENABLED = booleanPreferencesKey("auto_learn_enabled")
-        val REMOTE_PACK_CATALOG_URL = stringPreferencesKey("remote_pack_catalog_url")
+        val XSUB_MODE_ENABLED = booleanPreferencesKey("xsub_mode_enabled")
+        val ACTIVE_XSUB_GAME_ID = stringPreferencesKey("active_xsub_game_id")
         val REMEMBER_LAST_TAB = booleanPreferencesKey("remember_last_tab")
         val LAST_SELECTED_TAB = intPreferencesKey("last_selected_tab")
         val ZONES_JSON = stringPreferencesKey("zones_json")
@@ -122,9 +121,8 @@ class PreferencesRepository(private val context: Context) {
             saveRawTextInHistory = prefs[Keys.SAVE_RAW_HISTORY] ?: false,
             currentGameTitle = prefs[Keys.CURRENT_GAME_TITLE] ?: "بازی عمومی",
             activeGameProfileId = prefs[Keys.ACTIVE_GAME_PROFILE_ID] ?: GameZoneProfile.ID_STANDARD,
-            autoDetectGameEnabled = prefs[Keys.AUTO_DETECT_GAME] ?: true,
-            autoLearnEnabled = prefs[Keys.AUTO_LEARN_ENABLED] ?: true,
-            remotePackCatalogUrl = prefs[Keys.REMOTE_PACK_CATALOG_URL] ?: "",
+            isXsubModeEnabled = prefs[Keys.XSUB_MODE_ENABLED] ?: false,
+            activeXsubGameId = prefs[Keys.ACTIVE_XSUB_GAME_ID] ?: "",
             rememberLastTab = prefs[Keys.REMEMBER_LAST_TAB] ?: true,
             lastSelectedTab = prefs[Keys.LAST_SELECTED_TAB] ?: 0
         )
@@ -194,9 +192,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SAVE_RAW_HISTORY] = state.saveRawTextInHistory
             prefs[Keys.CURRENT_GAME_TITLE] = state.currentGameTitle
             prefs[Keys.ACTIVE_GAME_PROFILE_ID] = state.activeGameProfileId
-            prefs[Keys.AUTO_DETECT_GAME] = state.autoDetectGameEnabled
-            prefs[Keys.AUTO_LEARN_ENABLED] = state.autoLearnEnabled
-            prefs[Keys.REMOTE_PACK_CATALOG_URL] = state.remotePackCatalogUrl
+            prefs[Keys.XSUB_MODE_ENABLED] = state.isXsubModeEnabled
+            prefs[Keys.ACTIVE_XSUB_GAME_ID] = state.activeXsubGameId
             prefs[Keys.REMEMBER_LAST_TAB] = state.rememberLastTab
             prefs[Keys.LAST_SELECTED_TAB] = state.lastSelectedTab
         }

@@ -1,15 +1,10 @@
 package com.example
 
-import com.example.engine.GameAutoDetector
-import com.example.engine.GameLibraryCatalog
-import com.example.engine.GamePackStoreRepository
 import com.example.engine.SpeakerVoiceDirector
 import com.example.engine.VoiceAudioSculptor
 import com.example.engine.VoiceSceneStyle
 import com.example.model.VoiceGender
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,87 +79,5 @@ class StudioVoiceAndGameHubTest {
             isNativeFemaleModel = false
         )
         assertTrue("Expected warm non-chipmunk female fallback (1.13..1.24), got $fallbackFemale", fallbackFemale in 1.13f..1.24f)
-    }
-
-    @Test
-    fun gameAutoDetector_detectsAll8GamesReliablyWithoutFalseSwitches() {
-        val detector = GameAutoDetector()
-
-        // Generic game UI must NOT trigger any false detection
-        assertNull(detector.observeOcrText("Press A to continue"))
-        assertNull(detector.observeOcrText("Settings Options Graphics Audio"))
-
-        // High-specificity single-line signature for RDR2
-        val rdr2 = detector.observeOcrText("Arthur Morgan: Dutch, we need to leave Valentine before the Pinkertons arrive.")
-        assertNotNull(rdr2)
-        assertEquals(GameLibraryCatalog.PACK_RDR2, rdr2!!.entry.packId)
-
-        // Switching to Resident Evil Village after clear evidence
-        detector.reset()
-        val re8 = detector.observeOcrText("Lady Dimitrescu and Mother Miranda took Rose to Castle Dimitrescu.")
-        assertNotNull(re8)
-        assertEquals(GameLibraryCatalog.PACK_RE8_VILLAGE, re8!!.entry.packId)
-
-        // GTA V detection
-        detector.reset()
-        val gta5 = detector.observeOcrText("Franklin, meet Michael and Trevor at Los Santos Customs.")
-        assertNotNull(gta5)
-        assertEquals(GameLibraryCatalog.PACK_GTA_V, gta5!!.entry.packId)
-
-        // GTA IV detection
-        detector.reset()
-        val gta4 = detector.observeOcrText("Niko Bellic, welcome to Liberty City!")
-        assertNotNull(gta4)
-        assertEquals(GameLibraryCatalog.PACK_GTA_IV, gta4!!.entry.packId)
-
-        // Shadow of the Tomb Raider detection
-        detector.reset()
-        val shadowTr = detector.observeOcrText("Queen Unuratu leads us through Paititi before Dr. Dominguez finds the Silver Box of Ix Chel.")
-        assertNotNull(shadowTr)
-        assertEquals(GameLibraryCatalog.PACK_SHADOW_TOMB_RAIDER, shadowTr!!.entry.packId)
-    }
-
-    @Test
-    fun gamePackStoreRepository_resolvesGitHubShorthandAndRelativeCatalogUrls() {
-        assertEquals(
-            "https://raw.githubusercontent.com/alice/XboxSub/main/packs/catalog.json",
-            GamePackStoreRepository.resolveCatalogUrl("alice/XboxSub")
-        )
-        assertEquals(
-            "https://raw.githubusercontent.com/alice/XboxSub/dev/packs/catalog.json",
-            GamePackStoreRepository.resolveCatalogUrl("alice/XboxSub@dev")
-        )
-        assertEquals(
-            "https://raw.githubusercontent.com/alice/XboxSub/main/packs/catalog.json",
-            GamePackStoreRepository.resolveCatalogUrl("https://github.com/alice/XboxSub")
-        )
-        assertEquals(
-            "https://raw.githubusercontent.com/alice/XboxSub/main/packs/catalog.json",
-            GamePackStoreRepository.resolveCatalogUrl("https://github.com/alice/XboxSub/blob/main/packs/catalog.json")
-        )
-
-        val rawCatalog = """
-            {
-              "games": [
-                {
-                  "packId": "rdr2_farsi",
-                  "title": "Red Dead Redemption 2",
-                  "titleFa": "رد دد ردمپشن ۲",
-                  "downloadUrl": "dist/rdr2_farsi.zip",
-                  "cueCount": 236,
-                  "sizeMb": 0.02
-                }
-              ]
-            }
-        """.trimIndent()
-        val items = GamePackStoreRepository.parseRemoteCatalogJson(
-            rawCatalog,
-            baseCatalogUrl = "https://raw.githubusercontent.com/alice/XboxSub/main/packs/catalog.json"
-        )
-        assertEquals(1, items.size)
-        assertEquals(
-            "https://raw.githubusercontent.com/alice/XboxSub/main/packs/dist/rdr2_farsi.zip",
-            items.first().downloadUrl
-        )
     }
 }

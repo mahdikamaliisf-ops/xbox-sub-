@@ -104,8 +104,8 @@ import com.example.model.XboxThemePreset
 import com.example.ui.MainViewModel
 import com.example.ui.components.ResumablePackRow
 import com.example.ui.components.SettingsSectionCard
-import com.example.ui.components.SubtitlePackFileEditorDialog
-import com.example.ui.components.SubtitleScriptExperimentalCard
+import com.example.ui.components.XsubControlCard
+import com.example.ui.components.XsubLibraryDialog
 import com.example.ui.components.XboxAccountAndPlayerCard
 import com.example.ui.components.glassSurface
 import com.example.ui.theme.AlertRed
@@ -135,19 +135,14 @@ fun SettingsScreen(
     val localTtsStatus by viewModel.localTtsStatus.collectAsStateWithLifecycle()
     val malePackState by viewModel.maleVoicePackState.collectAsStateWithLifecycle()
     val femalePackState by viewModel.femaleVoicePackState.collectAsStateWithLifecycle()
-    val subtitleScriptState by viewModel.subtitleScriptState.collectAsStateWithLifecycle()
-    val installedGamePacks by viewModel.installedGamePacks.collectAsStateWithLifecycle()
-    val activePackCues by viewModel.activePackCues.collectAsStateWithLifecycle()
-    val isImportingSubtitlePack by viewModel.isImportingSubtitlePack.collectAsStateWithLifecycle()
+    val xsubEngineState by viewModel.xsubEngineState.collectAsStateWithLifecycle()
+    val xsubDocuments by viewModel.xsubDocuments.collectAsStateWithLifecycle()
+    val activeXsubDocument by viewModel.activeXsubDocument.collectAsStateWithLifecycle()
+    val isImportingXsub by viewModel.isImportingXsub.collectAsStateWithLifecycle()
+    val xsubStatusMessageFa by viewModel.xsubStatusMessageFa.collectAsStateWithLifecycle()
     val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
-    val activeGameProfile = remember(gameProfiles, settings.activeGameProfileId) {
-        gameProfiles.firstOrNull { it.id == settings.activeGameProfileId }
-    }
-    var showPackFileEditor by remember { mutableStateOf(false) }
-    var packEditorInitialTab by remember { mutableStateOf(0) }
-    val remoteCatalogItems by viewModel.remoteCatalogItems.collectAsStateWithLifecycle()
-    val isStoreBusy by viewModel.isStoreBusy.collectAsStateWithLifecycle()
-    val storeStatusMessageFa by viewModel.storeStatusMessageFa.collectAsStateWithLifecycle()
+    var showXsubLibrary by remember { mutableStateOf(false) }
+    var xsubInitialTab by remember { mutableStateOf(0) }
     val xboxAccountState by viewModel.xboxAccountState.collectAsStateWithLifecycle()
 
     var showVoicePackServerSection by remember { mutableStateOf(false) }
@@ -749,33 +744,6 @@ fun SettingsScreen(
                         Switch(
                             checked = settings.ocrEnabled,
                             onCheckedChange = { c -> viewModel.updateSettings { it.copy(ocrEnabled = c) } }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                "تشخیص خودکار بازی و سوییچ آنی مخزن زیرنویس (۸ بازی)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                "با دیدن نام شخصیت‌ها یا محیط بازی روی صفحه، خودکار پروفایل و پوشه زیرنویس همان بازی را فعال می‌کند",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textSecondary
-                            )
-                        }
-                        Switch(
-                            checked = settings.autoDetectGameEnabled,
-                            onCheckedChange = { c ->
-                                viewModel.updateSettings { it.copy(autoDetectGameEnabled = c) }
-                            },
-                            modifier = Modifier.testTag("auto_detect_game_switch")
                         )
                     }
 
@@ -1569,64 +1537,39 @@ fun SettingsScreen(
                     }
                 }
 
-                // 6.5 Experimental Lab: Console Subtitle Packs (ZIP / RAR / OXT / All Formats) & Per-Game Folders
-                SubtitleScriptExperimentalCard(
-                    state = subtitleScriptState,
-                    installedPacks = installedGamePacks,
-                    activeProfile = activeGameProfile,
-                    isImportingPack = isImportingSubtitlePack,
-                    onImportUri = { uri -> viewModel.importSubtitleScriptFromUri(uri) },
-                    onToggleEnabled = { enabled -> viewModel.setSubtitleScriptEnabled(enabled) },
-                    onSelectPackPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
-                    onActivatePack = { packId -> viewModel.activateGameSubtitlePack(packId) },
-                    onDeletePack = { packId -> viewModel.deleteGameSubtitlePack(packId) },
-                    onOpenFileEditor = {
-                        packEditorInitialTab = 0
-                        showPackFileEditor = true
-                    },
-                    onOpenStoreTab = {
-                        packEditorInitialTab = 3
-                        showPackFileEditor = true
-                    },
-                    autoLearnEnabled = settings.autoLearnEnabled,
-                    onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
-                    onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
-                    onStartTimed = { viewModel.startTimedSubtitleScript() },
-                    onPauseTimed = { viewModel.pauseTimedSubtitleScript() },
-                    onStopTimed = { viewModel.stopTimedSubtitleScript() },
-                    onNudgeOffsetMs = { delta -> viewModel.nudgeSubtitleScriptOffset(delta) },
-                    onClear = { viewModel.clearSubtitleScript() }
+                // 6.5 Pure Offline XSUB Library (.xsub / .tsv)
+                XsubControlCard(
+                    state = xsubEngineState,
+                    documents = xsubDocuments,
+                    isXsubModeEnabled = settings.isXsubModeEnabled,
+                    activeGameId = settings.activeXsubGameId,
+                    isImporting = isImportingXsub,
+                    onToggleXsubMode = { viewModel.setXsubModeEnabled(it) },
+                    onSelectGame = { viewModel.selectXsubGame(it, enableMode = true) },
+                    onImportUri = { viewModel.importXsubFromUri(it) },
+                    onOpenLibrary = { tab ->
+                        xsubInitialTab = tab
+                        showXsubLibrary = true
+                    }
                 )
 
-                if (showPackFileEditor) {
-                    SubtitlePackFileEditorDialog(
-                        scriptState = subtitleScriptState,
-                        installedPacks = installedGamePacks,
-                        activeCues = activePackCues,
-                        activeProfile = activeGameProfile,
-                        isImportingPack = isImportingSubtitlePack,
-                        onListRawFiles = { viewModel.listPackRawFiles(it) },
-                        onReadRawFile = { pid, path -> viewModel.readPackRawFile(pid, path) },
-                        onSaveRawFile = { pid, path, content -> viewModel.savePackRawFile(pid, path, content) },
-                        onDeleteRawFile = { pid, path -> viewModel.deletePackRawFile(pid, path) },
-                        onSaveEditedCues = { pid, updated -> viewModel.saveEditedPackCues(pid, updated) },
-                        onImportUri = { viewModel.importSubtitleScriptFromUri(it) },
-                        onActivatePack = { viewModel.activateGameSubtitlePack(it) },
-                        onDeletePack = { viewModel.deleteGameSubtitlePack(it) },
-                        onSelectPolicy = { profileId, policy -> viewModel.setProfilePackPolicy(profileId, policy) },
-                        onRestoreDefaultGtaV = { viewModel.restoreDefaultGtaVPack() },
-                        initialTab = packEditorInitialTab,
-                        autoLearnEnabled = settings.autoLearnEnabled,
-                        onToggleAutoLearn = { enabled -> viewModel.updateSettings { it.copy(autoLearnEnabled = enabled) } },
-                        remoteCatalogUrl = settings.remotePackCatalogUrl,
-                        remoteCatalogItems = remoteCatalogItems,
-                        isStoreBusy = isStoreBusy,
-                        storeStatusMessageFa = storeStatusMessageFa,
-                        onInstallBuiltInGame = { packId -> viewModel.installBuiltInGamePack(packId) },
-                        onInstallAllBuiltInGames = { viewModel.installAllBuiltInGamePacks() },
-                        onFetchRemoteCatalog = { url -> viewModel.fetchRemotePackCatalog(url) },
-                        onDownloadRemotePack = { url, name -> viewModel.downloadAndInstallRemotePack(url, name) },
-                        onDismiss = { showPackFileEditor = false }
+                if (showXsubLibrary) {
+                    XsubLibraryDialog(
+                        engineState = xsubEngineState,
+                        documents = xsubDocuments,
+                        activeDocument = activeXsubDocument,
+                        isXsubModeEnabled = settings.isXsubModeEnabled,
+                        isImporting = isImportingXsub,
+                        statusMessageFa = xsubStatusMessageFa,
+                        initialTab = xsubInitialTab,
+                        onToggleXsubMode = { viewModel.setXsubModeEnabled(it) },
+                        onSelectGame = { viewModel.selectXsubGame(it, enableMode = true) },
+                        onImportUri = { viewModel.importXsubFromUri(it) },
+                        onCreateEmptyGame = { name, author -> viewModel.createEmptyXsubGame(name, author) },
+                        onSaveDocument = { doc -> viewModel.saveXsubDocument(doc) },
+                        onDeleteGame = { viewModel.deleteXsubDocument(it) },
+                        onExportToUri = { gameId, uri, asTsv -> viewModel.exportXsubToUri(gameId, uri, asTsv) },
+                        onDismiss = { showXsubLibrary = false }
                     )
                 }
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v3.2.0)'
+        description: 'Release tag to publish (e.g. v3.3.0)'
         required: true
-        default: 'v3.2.0'
+        default: 'v3.3.0'
         type: string
       prerelease:
         description: 'Mark as Pre-release'
@@ -132,7 +132,7 @@ jobs:
           fi
 
           cp "$PHONE_APK" "release-assets/XboxSub-Phone-${TAG}.apk"
-          cp "$TV_APK" "release-assets/XboxSub-TV-v2.5.0.apk"
+          cp "$TV_APK" "release-assets/XboxSub-TV-v2.6.0.apk"
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release-assets
 
@@ -165,8 +165,16 @@ jobs:
               $PRERELEASE_FLAG
           fi
 
+          UPLOAD_ASSETS=(release-assets/*)
+          if compgen -G "packs/dist/*.zip" >/dev/null; then
+            UPLOAD_ASSETS+=(packs/dist/*.zip)
+          fi
+          if [ -f "packs/catalog.json" ]; then
+            UPLOAD_ASSETS+=(packs/catalog.json)
+          fi
+
           for attempt in 1 2 3; do
-            if gh release upload "$TAG" release-assets/* packs/dist/*.zip packs/catalog.json --clobber; then
+            if gh release upload "$TAG" "${UPLOAD_ASSETS[@]}" --clobber; then
               break
             fi
             echo "Retry $attempt uploading release assets..."

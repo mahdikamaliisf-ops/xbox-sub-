@@ -64,10 +64,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -138,6 +140,7 @@ import com.example.model.TargetLanguageOption
 import com.example.service.OverlayBridge
 import com.example.ui.components.GameProfilesBar
 import com.example.ui.components.GlassCard
+import com.example.ui.components.XsubLibraryDialog
 import com.example.ui.components.glassSurface
 import com.example.ui.theme.LocalXboxThemeColors
 import com.example.ui.theme.SubtitleYellow
@@ -173,11 +176,17 @@ fun TranslationScreen(
     val tvHubState by viewModel.tvHubState.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
     val ttsRuntime by viewModel.ttsRuntimeState.collectAsStateWithLifecycle()
+    val xsubEngineState by viewModel.xsubEngineState.collectAsStateWithLifecycle()
+    val xsubDocuments by viewModel.xsubDocuments.collectAsStateWithLifecycle()
+    val activeXsubDocument by viewModel.activeXsubDocument.collectAsStateWithLifecycle()
+    val isImportingXsub by viewModel.isImportingXsub.collectAsStateWithLifecycle()
+    val xsubStatusMessageFa by viewModel.xsubStatusMessageFa.collectAsStateWithLifecycle()
 
     var editingZone by remember { mutableStateOf<ZoneConfig?>(null) }
     var isDrawMode by remember { mutableStateOf(false) }
     var isCameraSetupExpanded by rememberSaveable { mutableStateOf(true) }
     var showQuickTestDialog by remember { mutableStateOf(false) }
+    var showXsubLibrary by remember { mutableStateOf(false) }
     var manualEnglishInput by remember { mutableStateOf("") }
     var isModeDropdownOpen by remember { mutableStateOf(false) }
     var isLangDropdownOpen by remember { mutableStateOf(false) }
@@ -723,6 +732,125 @@ fun TranslationScreen(
                     onDeleteProfile = { viewModel.deleteGameProfile(it) }
                 )
 
+                // Compact Offline XSUB Control Card (strict offline toggle + quick game switcher + library)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassSurface(
+                            cornerRadius = 14.dp,
+                            accentTint = if (settings.isXsubModeEnabled) palette.accent else null,
+                            borderColor = if (settings.isXsubModeEnabled) palette.accent else palette.border,
+                            fillAlpha = if (settings.isXsubModeEnabled) 0.22f else 0.35f
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { showXsubLibrary = true }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Subtitles,
+                                contentDescription = "حالت آفلاین XSUB",
+                                tint = if (settings.isXsubModeEnabled) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (settings.isXsubModeEnabled) {
+                                        "آفلاین XSUB فعال • مترجم خاموش"
+                                    } else {
+                                        "حالت آفلاین XSUB"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (settings.isXsubModeEnabled) palette.accent else palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        xsubEngineState.isLoaded ->
+                                            "${xsubEngineState.activeGameName} (${xsubEngineState.totalCues} خط)"
+                                        xsubDocuments.isNotEmpty() ->
+                                            "${xsubDocuments.size} فایل XSUB آماده است"
+                                        else ->
+                                            "برای وارد کردن فایل .xsub یا .tsv بزنید"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showXsubLibrary = true },
+                                modifier = Modifier.testTag("home_open_xsub_library_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.FolderOpen,
+                                    contentDescription = "باز کردن کتابخانه XSUB",
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Switch(
+                                checked = settings.isXsubModeEnabled,
+                                onCheckedChange = { viewModel.setXsubModeEnabled(it) },
+                                modifier = Modifier.testTag("home_xsub_mode_switch")
+                            )
+                        }
+                    }
+
+                    if (xsubDocuments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            xsubDocuments.forEach { doc ->
+                                val selected = settings.isXsubModeEnabled && settings.activeXsubGameId == doc.gameId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.selectXsubGame(doc.gameId, enableMode = true) },
+                                    label = {
+                                        Text(
+                                            text = doc.gameName,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("home_xsub_chip_${doc.gameId}")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 4 Zones Chips with quick toggle + settings button
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -887,6 +1015,25 @@ fun TranslationScreen(
             dismissButton = {
                 TextButton(onClick = { showQuickTestDialog = false }) { Text("انصراف") }
             }
+        )
+    }
+
+    if (showXsubLibrary) {
+        XsubLibraryDialog(
+            engineState = xsubEngineState,
+            documents = xsubDocuments,
+            activeDocument = activeXsubDocument,
+            isXsubModeEnabled = settings.isXsubModeEnabled,
+            isImporting = isImportingXsub,
+            statusMessageFa = xsubStatusMessageFa,
+            onToggleXsubMode = { viewModel.setXsubModeEnabled(it) },
+            onSelectGame = { viewModel.selectXsubGame(it, enableMode = true) },
+            onImportUri = { viewModel.importXsubFromUri(it) },
+            onCreateEmptyGame = { name, author -> viewModel.createEmptyXsubGame(name, author) },
+            onSaveDocument = { doc -> viewModel.saveXsubDocument(doc) },
+            onDeleteGame = { viewModel.deleteXsubDocument(it) },
+            onExportToUri = { gameId, uri, asTsv -> viewModel.exportXsubToUri(gameId, uri, asTsv) },
+            onDismiss = { showXsubLibrary = false }
         )
     }
 }

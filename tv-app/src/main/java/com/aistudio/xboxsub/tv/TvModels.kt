@@ -214,9 +214,9 @@ data class TvGroupStyleConfig(
     }
 
     companion object {
-        const val MIN_WIDTH_PERCENT = 0.12f
+        const val MIN_WIDTH_PERCENT = 0.04f
         const val MAX_WIDTH_PERCENT = 0.98f
-        const val MIN_HEIGHT_PERCENT = 0.06f
+        const val MIN_HEIGHT_PERCENT = 0.03f
         const val MAX_HEIGHT_PERCENT = 0.65f
 
         fun defaultFor(group: TvGroupType): TvGroupStyleConfig = TvGroupStyleConfig(group = group)

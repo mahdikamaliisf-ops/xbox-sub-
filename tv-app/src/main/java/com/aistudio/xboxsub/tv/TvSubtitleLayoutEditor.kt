@@ -30,10 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -190,8 +188,8 @@ fun TvSubtitleLayoutEditor(
                 )
             }
             TvFocusButton(
-                text = "پروفایل بازی‌ها",
-                icon = Icons.Default.Bookmark,
+                text = "پروفایل‌ها",
+                icon = TvIcons.Bookmark,
                 accentColor = palette.secondary,
                 testTag = "tv_editor_open_profiles_btn",
                 onClick = onOpenProfiles
@@ -350,8 +348,8 @@ fun TvSubtitleLayoutEditor(
                                 modifier = Modifier.weight(1f)
                             )
                             TvFocusButton(
-                                text = "ذخیره تغییرات",
-                                icon = Icons.Default.Save,
+                                text = "ذخیره",
+                                icon = TvIcons.Save,
                                 accentColor = XboxNeon,
                                 testTag = "tv_save_changes_btn",
                                 onClick = onSaveChanges,
@@ -405,9 +403,6 @@ private fun TvPreviewCanvas(
 ) {
     val density = LocalDensity.current
     var canvasFocused by remember { mutableStateOf(false) }
-    val bgBrush = remember {
-        Brush.verticalGradient(listOf(Color(0xFF0E1726), Color(0xFF04070D)))
-    }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -415,7 +410,7 @@ private fun TvPreviewCanvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
-                    .background(bgBrush, RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0A0D12), RoundedCornerShape(8.dp))
                     .border(
                         width = when {
                             canvasEditMode != TvCanvasEditMode.NONE -> 2.5.dp
@@ -544,15 +539,27 @@ private fun TvPreviewCanvas(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.align(Alignment.TopStart)
                                 )
+                                val fittedPreviewSp = remember(previewText, gCfg.fontSizeSp, boxWPx, boxHPx, density.fontScale, density.density) {
+                                    val scaled = (density.density * density.fontScale).coerceAtLeast(0.5f)
+                                    TvAutoFitLayout.fitText(
+                                        text = previewText,
+                                        maxFontSizeSp = (gCfg.fontSizeSp * 0.42f).coerceIn(6f, 16f),
+                                        minFontSizeSp = 1f,
+                                        boxWidthPx = boxWPx.roundToInt().coerceAtLeast(4),
+                                        boxHeightPx = (boxHPx * 0.72f).roundToInt().coerceAtLeast(4),
+                                        requestedPadPx = 2,
+                                        scaledDensity = scaled,
+                                        allowUltraCompact = true
+                                    ).fittedSp
+                                }
                                 Text(
                                     text = previewText,
                                     color = Color(gCfg.textColorHex),
                                     fontFamily = gCfg.fontChoice.toComposeFontFamily(),
-                                    fontSize = (gCfg.fontSizeSp * 0.34f).coerceIn(8f, 15f).sp,
+                                    fontSize = fittedPreviewSp.sp,
+                                    lineHeight = (fittedPreviewSp * 1.12f).sp,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
                             }

@@ -5,14 +5,14 @@
 **مترجم زنده، هوشمند و چندمنظوره بازی‌های کنسولی و ابری (Xbox / PS5 / PC)**  
 با موتور OCR نسل ۳ (زیرنویس‌های سفید بدون حاشیه و صحنه‌های شلوغ)، همگام‌سازی تطبیقی زیرنویس‌های فارسی‌ساز، گوینده عصبی آفلاین فارسی و اپلیکیشن اختصاصی **Android TV Overlay**
 
-[![Download Latest APK](https://img.shields.io/badge/⬇️_دانلود_آخرین_نسخه_APK-v3.2.0-00C853?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
+[![Download Latest APK](https://img.shields.io/badge/⬇️_دانلود_آخرین_نسخه_APK-v3.3.0-00C853?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
 [![Google Play Mobile](https://img.shields.io/badge/Google_Play-نسخه_موبایل-01875F?style=for-the-badge&logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.aistudio.xboxsub.tgvq)
 [![Google Play TV](https://img.shields.io/badge/Google_Play-نسخه_اندروید_تی‌وی-01875F?style=for-the-badge&logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.aistudio.xboxsub.tv)
-[![All Releases](https://img.shields.io/badge/📦_همه_نسخه‌ها_و_تغییرات-v1.0.0_→_v3.2.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)](../../releases)
+[![All Releases](https://img.shields.io/badge/📦_همه_نسخه‌ها_و_تغییرات-v1.0.0_→_v3.3.0-FF6F00?style=for-the-badge&logo=github&logoColor=white)](../../releases)
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
-![Android TV](https://img.shields.io/badge/Android%20TV-HDMI%20Overlay%20v2.5.0-00D26A?style=for-the-badge&logo=android&logoColor=white)
+![Android TV](https://img.shields.io/badge/Android%20TV-HDMI%20Overlay%20v2.6.0-00D26A?style=for-the-badge&logo=android&logoColor=white)
 ![Developer](https://img.shields.io/badge/Developer-Mahdi%20Kamali-00E5FF?style=for-the-badge)
 
 [دانلود آخرین نسخه](../../releases/latest) •

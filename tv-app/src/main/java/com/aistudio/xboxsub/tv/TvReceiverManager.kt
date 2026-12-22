@@ -101,13 +101,41 @@ object TvReceiverManager {
         startWatchdog()
     }
 
+    internal fun computeWatchdogDelayMs(
+        nowMs: Long,
+        activeSubtitles: Map<TvGroupType, TvGroupSubtitleState>,
+        connectionState: TvConnectionState,
+        lastHeartbeatMs: Long
+    ): Long {
+        if (activeSubtitles.isEmpty() && connectionState != TvConnectionState.CONNECTED) {
+            return 10_000L
+        }
+        var nextWakeMs = 10_000L
+        for ((group, sub) in activeSubtitles) {
+            val eff = effectiveExpiryByGroup[group] ?: sub.expiresAtMs
+            if (eff < Long.MAX_VALUE) {
+                val remaining = (eff - nowMs).coerceAtLeast(250L)
+                if (remaining < nextWakeMs) nextWakeMs = remaining
+            }
+        }
+        if (lastHeartbeatMs > 0L && connectionState == TvConnectionState.CONNECTED) {
+            val hbRemaining = (STALE_DISCONNECT_THRESHOLD_MS - (nowMs - lastHeartbeatMs)).coerceAtLeast(500L)
+            if (hbRemaining < nextWakeMs) nextWakeMs = hbRemaining
+        }
+        return nextWakeMs.coerceIn(250L, 10_000L)
+    }
+
     private fun startWatchdog() {
         if (watchdogJob?.isActive == true) return
         watchdogJob = scope.launch {
             while (isActive) {
-                val hasActiveWork = _activeSubtitles.value.isNotEmpty() ||
-                    _connectionState.value == TvConnectionState.CONNECTED
-                delay(if (hasActiveWork) 1_000L else 5_000L)
+                val waitMs = computeWatchdogDelayMs(
+                    nowMs = System.currentTimeMillis(),
+                    activeSubtitles = _activeSubtitles.value,
+                    connectionState = _connectionState.value,
+                    lastHeartbeatMs = _lastHeartbeatMs.value
+                )
+                delay(waitMs)
                 val now = System.currentTimeMillis()
                 // 1. Check heartbeat disconnection (>25 seconds) - keep TV server ACTIVE/LISTENING unless manually stopped
                 val lastHb = _lastHeartbeatMs.value

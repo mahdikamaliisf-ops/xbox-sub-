@@ -14,11 +14,8 @@ import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,18 +35,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryAlert
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -59,20 +48,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -80,9 +65,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.net.Inet4Address
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.net.Inet4Address
 
 class MainActivity : ComponentActivity() {
 
@@ -94,9 +83,6 @@ class MainActivity : ComponentActivity() {
 
         prefsStore = TvPreferencesStore(this)
         wakeLockManager = TvWakeLockManager(this).apply {
-            if (prefsStore.isWakeLockPreferred()) {
-                acquireWakeLock()
-            }
             setKeepScreenOn(window, true)
         }
 
@@ -128,7 +114,7 @@ class MainActivity : ComponentActivity() {
         ensureOverlayActiveIfAllowed()
 
         setContent {
-            val themePreset by TvReceiverManager.themePreset.collectAsState()
+            val themePreset by TvReceiverManager.themePreset.collectAsStateWithLifecycle()
             TvAppTheme(preset = themePreset) {
                 TvAppRoot(
                     prefsStore = prefsStore,
@@ -145,10 +131,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensureOverlayActiveIfAllowed() {
-        if (!prefsStore.isAutoOverlayEnabled()) {
-            // Respect user's manual "Stop Overlay" choice completely — do NOT start TvOverlayService!
-            return
-        }
+        if (!prefsStore.isAutoOverlayEnabled()) return
         if (TvOverlayService.canDrawOverlay(this)) {
             if (!TvReceiverManager.isOverlayServiceRunning.value) {
                 TvOverlayService.startOverlay(applicationContext)
@@ -160,16 +143,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Only release Activity's own wakeLock; TvOverlayService maintains its own foreground WakeLock + WifiLock.
         wakeLockManager.releaseWakeLock()
     }
 }
 
 enum class TvTab(val titleFa: String, val icon: ImageVector) {
-    LAYOUT_EDITOR("چیدمان ۴ گروه", Icons.Default.Tune),
-    PROFILES("پروفایل بازی", Icons.Default.Bookmark),
-    OVERLAY_HDMI("اورلی HDMI", Icons.Default.Layers),
-    WAKELOCK_NETWORK("شبکه و تم", Icons.Default.Wifi)
+    LAYOUT_EDITOR("چیدمان", TvIcons.Tune),
+    PROFILES("پروفایل", TvIcons.Bookmark),
+    OVERLAY_HDMI("اورلی", TvIcons.Layers),
+    WAKELOCK_NETWORK("شبکه", TvIcons.Wifi)
 }
 
 @Composable
@@ -188,16 +170,16 @@ fun TvAppRoot(
     var selectedGroup by remember { mutableStateOf(TvGroupType.SUBTITLE) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    fun showSavedToast(msg: String = "تغییرات ذخیره شد") {
+    fun showSavedToast(msg: String = "ذخیره شد") {
         toastMessage = msg
         scope.launch {
-            delay(2000)
+            delay(1800)
             if (toastMessage == msg) toastMessage = null
         }
     }
 
-    val isWakeLockActive by wakeLockManager.isWakeLockActive.collectAsState()
-    val overlayStatusMessage by TvReceiverManager.overlayStatusMessage.collectAsState()
+    val isWakeLockActive by wakeLockManager.isWakeLockActive.collectAsStateWithLifecycle()
+    val overlayStatusMessage by TvReceiverManager.overlayStatusMessage.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var tvIpAddress by remember { mutableStateOf(resolveDeviceIpv4(context)) }
@@ -230,12 +212,8 @@ fun TvAppRoot(
             tvIp = tvIpAddress,
             hasOverlayPermission = hasOverlayPermission,
             isWakeLockActive = isWakeLockActive,
-            onRequestOverlayPermission = {
-                TvOverlayService.openOverlayPermissionSettings(context)
-            },
-            onRequestBatteryExemption = {
-                requestBatteryIgnore(context)
-            },
+            onRequestOverlayPermission = { TvOverlayService.openOverlayPermissionSettings(context) },
+            onRequestBatteryExemption = { requestBatteryIgnore(context) },
             onRefreshPermissions = {
                 hasOverlayPermission = TvOverlayService.canDrawOverlay(context)
                 tvIpAddress = resolveDeviceIpv4(context)
@@ -254,36 +232,31 @@ fun TvAppRoot(
         return
     }
 
-    val bgBrush = remember(palette.accent, palette.secondary, palette.background) {
-        Brush.radialGradient(
-            colors = listOf(
-                palette.accent.copy(alpha = 0.14f),
-                palette.secondary.copy(alpha = 0.06f),
-                palette.background
-            )
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgBrush)
+            .background(palette.background)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Responsive D-Pad Side NavigationRail for Android TV
             NavigationRail(
-                containerColor = palette.surface.copy(alpha = 0.85f),
+                containerColor = palette.surface,
                 contentColor = palette.textPrimary,
                 modifier = Modifier.fillMaxHeight()
             ) {
                 Spacer(modifier = Modifier.height(14.dp))
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(Brush.linearGradient(listOf(palette.accent, palette.secondary)), CircleShape),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    color = palette.accent,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.size(38.dp)
                 ) {
-                    Icon(Icons.Default.Tv, contentDescription = "XboxSub TV", tint = Color.Black, modifier = Modifier.size(24.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            TvIcons.Tv,
+                            contentDescription = "XboxSub TV",
+                            tint = Color.Black,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(18.dp))
                 TvTab.entries.forEach { tab ->
@@ -291,7 +264,7 @@ fun TvAppRoot(
                     NavigationRailItem(
                         selected = isSel,
                         onClick = { selectedTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.titleFa) },
+                        icon = { Icon(tab.icon, contentDescription = tab.titleFa, modifier = Modifier.size(20.dp)) },
                         label = {
                             Text(
                                 text = tab.titleFa,
@@ -311,21 +284,23 @@ fun TvAppRoot(
                 }
             }
 
+            VerticalDivider(thickness = 1.dp, color = palette.border)
+
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                // Isolated StateFlow observer prevents incoming subtitle packets from recomposing the rail or editor
                 TvStatusTopBarHost(
                     tvIp = tvIpAddress,
-                    isWakeLockActive = isWakeLockActive,
                     hasOverlayPermission = hasOverlayPermission,
                     onRefreshPermission = { hasOverlayPermission = TvOverlayService.canDrawOverlay(context) },
                     prefsStore = prefsStore,
                     onTrigger45sTest = { TvReceiverManager.post45SecondTest(selectedGroup) },
                     onOpenWizard = { showWizard = true }
                 )
+
+                HorizontalDivider(thickness = 1.dp, color = palette.border)
 
                 Box(
                     modifier = Modifier
@@ -334,9 +309,9 @@ fun TvAppRoot(
                 ) {
                     when (selectedTab) {
                         TvTab.LAYOUT_EDITOR -> {
-                            val groupConfigs by TvReceiverManager.groupConfigs.collectAsState()
-                            val profiles by TvReceiverManager.gameProfiles.collectAsState()
-                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsState()
+                            val groupConfigs by TvReceiverManager.groupConfigs.collectAsStateWithLifecycle()
+                            val profiles by TvReceiverManager.gameProfiles.collectAsStateWithLifecycle()
+                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsStateWithLifecycle()
                             val activeProfileName = remember(profiles, activeProfileId) {
                                 profiles.firstOrNull { it.id == activeProfileId }?.name
                             }
@@ -359,16 +334,16 @@ fun TvAppRoot(
                                 },
                                 onRestoreActiveProfile = {
                                     val restored = TvReceiverManager.restoreActiveProfile()
-                                    if (restored != null) showSavedToast("پروفایل «${restored.name}» بازگردانی شد")
+                                    if (restored != null) showSavedToast("بازگردانی: ${restored.name}")
                                 },
                                 onOpenProfiles = { selectedTab = TvTab.PROFILES },
                                 onSaveChanges = {
                                     TvReceiverManager.saveAllConfigs()
-                                    showSavedToast("تغییرات ذخیره شد")
+                                    showSavedToast("ذخیره شد")
                                 },
                                 onResetGroup = { grp ->
                                     TvReceiverManager.resetGroup(grp)
-                                    showSavedToast("گروه ${grp.titleFa} بازنشانی شد")
+                                    showSavedToast("${grp.titleFa} بازنشانی شد")
                                 },
                                 onTriggerTest = { grp ->
                                     TvReceiverManager.post45SecondTest(grp)
@@ -377,64 +352,57 @@ fun TvAppRoot(
                         }
 
                         TvTab.PROFILES -> {
-                            val profiles by TvReceiverManager.gameProfiles.collectAsState()
-                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsState()
+                            val profiles by TvReceiverManager.gameProfiles.collectAsStateWithLifecycle()
+                            val activeProfileId by TvReceiverManager.activeProfileId.collectAsStateWithLifecycle()
                             TvGameProfilesPanel(
                                 profiles = profiles,
                                 activeProfileId = activeProfileId,
                                 onApplyProfile = { id ->
                                     val p = TvReceiverManager.applyProfile(id)
-                                    if (p != null) showSavedToast("پروفایل «${p.name}» اعمال شد")
+                                    if (p != null) showSavedToast("اعمال شد: ${p.name}")
                                 },
                                 onRestoreActiveProfile = {
                                     val p = TvReceiverManager.restoreActiveProfile()
-                                    if (p != null) showSavedToast("پروفایل «${p.name}» بازگردانی شد")
+                                    if (p != null) showSavedToast("بازگردانی: ${p.name}")
                                 },
                                 onSaveNewProfile = { name, note ->
                                     val p = TvReceiverManager.saveCurrentAsProfile(name, note)
-                                    if (p != null) showSavedToast("پروفایل «${p.name}» ذخیره شد")
+                                    if (p != null) showSavedToast("ذخیره شد: ${p.name}")
                                 },
                                 onUpdateProfile = { id ->
                                     val p = TvReceiverManager.updateProfileWithCurrentSettings(id)
-                                    if (p != null) showSavedToast("پروفایل «${p.name}» به‌روزرسانی شد")
+                                    if (p != null) showSavedToast("به‌روزرسانی: ${p.name}")
                                 },
                                 onRenameProfile = { id, newName, newNote ->
                                     if (TvReceiverManager.renameProfile(id, newName, newNote)) {
-                                        showSavedToast("نام پروفایل به «$newName» تغییر یافت")
+                                        showSavedToast("نام تغییر یافت")
                                     }
                                 },
                                 onDeleteProfile = { id ->
                                     if (TvReceiverManager.deleteProfile(id)) {
-                                        showSavedToast("پروفایل حذف شد")
+                                        showSavedToast("حذف شد")
                                     }
                                 }
                             )
                         }
 
                         TvTab.OVERLAY_HDMI -> {
-                            val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsState()
+                            val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsStateWithLifecycle()
                             TvOverlayPanel(
                                 hasOverlayPermission = hasOverlayPermission,
                                 isOverlayRunning = isOverlayRunning,
                                 statusNotice = overlayStatusMessage,
                                 onRefreshPermission = {
                                     hasOverlayPermission = TvOverlayService.canDrawOverlay(context)
-                                    if (hasOverlayPermission) {
-                                        TvReceiverManager.setOverlayStatusMessage(null)
-                                    }
+                                    if (hasOverlayPermission) TvReceiverManager.setOverlayStatusMessage(null)
                                 },
-                                onRequestPermission = {
-                                    TvOverlayService.openOverlayPermissionSettings(context)
-                                },
+                                onRequestPermission = { TvOverlayService.openOverlayPermissionSettings(context) },
                                 onToggleOverlay = { enable ->
                                     prefsStore.setAutoOverlayEnabled(enable)
                                     if (enable) {
                                         hasOverlayPermission = TvOverlayService.canDrawOverlay(context)
-                                        if (hasOverlayPermission) {
-                                            TvOverlayService.startOverlay(context)
-                                        } else {
-                                            TvOverlayService.openOverlayPermissionSettings(context)
-                                        }
+                                        if (hasOverlayPermission) TvOverlayService.startOverlay(context)
+                                        else TvOverlayService.openOverlayPermissionSettings(context)
                                     } else {
                                         TvOverlayService.stopOverlay(context)
                                     }
@@ -443,9 +411,9 @@ fun TvAppRoot(
                         }
 
                         TvTab.WAKELOCK_NETWORK -> {
-                            val connectionState by TvReceiverManager.connectionState.collectAsState()
-                            val receivedCount by TvReceiverManager.receivedCount.collectAsState()
-                            val themePreset by TvReceiverManager.themePreset.collectAsState()
+                            val connectionState by TvReceiverManager.connectionState.collectAsStateWithLifecycle()
+                            val receivedCount by TvReceiverManager.receivedCount.collectAsStateWithLifecycle()
+                            val themePreset by TvReceiverManager.themePreset.collectAsStateWithLifecycle()
                             TvWakeLockNetworkPanel(
                                 tvIp = tvIpAddress,
                                 port = TvHttpServer.boundPort,
@@ -470,48 +438,40 @@ fun TvAppRoot(
             }
         }
 
-        AnimatedVisibility(
-            visible = !toastMessage.isNullOrBlank(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp)
-        ) {
+        val currentToast = toastMessage
+        if (!currentToast.isNullOrBlank()) {
             Surface(
                 color = palette.accent,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(2.dp, Color.White),
-                shadowElevation = 12.dp
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = toastMessage.orEmpty(),
+                        text = currentToast,
                         color = Color.Black,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 14.sp
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
                     )
                 }
             }
-        }
-
-        AnimatedVisibility(
-            visible = !overlayStatusMessage.isNullOrBlank() && toastMessage.isNullOrBlank(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 32.dp, vertical = 22.dp)
-        ) {
+        } else if (!overlayStatusMessage.isNullOrBlank()) {
             Surface(
                 color = palette.surface,
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.5.dp, SubtitleYellow),
-                shadowElevation = 12.dp
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, SubtitleYellow),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 18.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -519,12 +479,12 @@ fun TvAppRoot(
                         text = overlayStatusMessage.orEmpty(),
                         color = SubtitleYellow,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     TvFocusButton(
                         text = "بستن",
-                        accentColor = palette.secondary,
+                        accentColor = palette.textPrimary,
                         onClick = { TvReceiverManager.setOverlayStatusMessage(null) }
                     )
                 }
@@ -536,7 +496,6 @@ fun TvAppRoot(
 @Composable
 private fun TvStatusTopBarHost(
     tvIp: String,
-    isWakeLockActive: Boolean,
     hasOverlayPermission: Boolean,
     onRefreshPermission: () -> Unit,
     prefsStore: TvPreferencesStore,
@@ -544,15 +503,14 @@ private fun TvStatusTopBarHost(
     onOpenWizard: () -> Unit
 ) {
     val context = LocalContext.current
-    val connectionState by TvReceiverManager.connectionState.collectAsState()
-    val receivedCount by TvReceiverManager.receivedCount.collectAsState()
-    val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsState()
+    val connectionState by TvReceiverManager.connectionState.collectAsStateWithLifecycle()
+    val receivedCount by TvReceiverManager.receivedCount.collectAsStateWithLifecycle()
+    val isOverlayRunning by TvReceiverManager.isOverlayServiceRunning.collectAsStateWithLifecycle()
 
     TvStatusTopBar(
         tvIp = tvIp,
         connectionState = connectionState,
         receivedCount = receivedCount,
-        isWakeLockActive = isWakeLockActive,
         isOverlayRunning = isOverlayRunning,
         hasOverlayPermission = hasOverlayPermission,
         onToggleOverlayQuick = {
@@ -562,11 +520,8 @@ private fun TvStatusTopBarHost(
             } else {
                 prefsStore.setAutoOverlayEnabled(true)
                 onRefreshPermission()
-                if (TvOverlayService.canDrawOverlay(context)) {
-                    TvOverlayService.startOverlay(context)
-                } else {
-                    TvOverlayService.openOverlayPermissionSettings(context)
-                }
+                if (TvOverlayService.canDrawOverlay(context)) TvOverlayService.startOverlay(context)
+                else TvOverlayService.openOverlayPermissionSettings(context)
             }
         },
         onTrigger45sTest = onTrigger45sTest,
@@ -579,7 +534,6 @@ private fun TvStatusTopBar(
     tvIp: String,
     connectionState: TvConnectionState,
     receivedCount: Int,
-    isWakeLockActive: Boolean,
     isOverlayRunning: Boolean,
     hasOverlayPermission: Boolean,
     onToggleOverlayQuick: () -> Unit,
@@ -587,72 +541,68 @@ private fun TvStatusTopBar(
     onOpenWizard: () -> Unit
 ) {
     val palette = LocalTvThemePalette.current
-    Surface(
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        shadowElevation = 8.dp,
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surface)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "XboxSub TV v${TvHttpServer.APP_VERSION_NAME}",
-                        style = MaterialTheme.typography.titleMedium.copy(color = palette.textPrimary)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = if (connectionState.isOnline) palette.accent.copy(alpha = 0.22f) else AlertRed.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, if (connectionState.isOnline) palette.accent else AlertRed)
-                    ) {
-                        Text(
-                            text = connectionState.titleFa,
-                            color = if (connectionState.isOnline) palette.accent else AlertRed,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
+            Text(
+                text = "XboxSub TV",
+                style = MaterialTheme.typography.titleMedium.copy(color = palette.textPrimary)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(if (connectionState.isOnline) palette.accent else AlertRed, CircleShape)
+                )
                 Text(
-                    text = "$tvIp:${TvHttpServer.boundPort} • دریافتی: $receivedCount • ${if (isWakeLockActive) "WakeLock فعال" else "WakeLock خاموش"} • توسعه‌دهنده: مهدی کمالی",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = palette.textSecondary,
-                        fontFamily = JetBrainsMonoFamily
-                    )
+                    text = "$tvIp:${TvHttpServer.boundPort}",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = JetBrainsMonoFamily
                 )
             }
+            Text(
+                text = "دریافت: $receivedCount",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                fontFamily = JetBrainsMonoFamily
+            )
+        }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvFocusButton(
-                    text = when {
-                        !hasOverlayPermission -> "مجوز اورلی"
-                        isOverlayRunning -> "اورلی: فعال ●"
-                        else -> "اورلی: متوقف"
-                    },
-                    icon = Icons.Default.Layers,
-                    accentColor = if (isOverlayRunning) palette.accent else AlertRed,
-                    onClick = onToggleOverlayQuick
-                )
-                TvFocusButton(
-                    text = "تست ۴۵ ثانیه",
-                    icon = Icons.Default.PlayArrow,
-                    accentColor = SubtitleYellow,
-                    onClick = onTrigger45sTest
-                )
-                TvFocusButton(
-                    text = "ویزارد",
-                    accentColor = palette.secondary,
-                    onClick = onOpenWizard
-                )
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvFocusButton(
+                text = when {
+                    !hasOverlayPermission -> "مجوز اورلی"
+                    isOverlayRunning -> "اورلی فعال"
+                    else -> "اورلی خاموش"
+                },
+                icon = TvIcons.Layers,
+                accentColor = if (isOverlayRunning) palette.accent else AlertRed,
+                onClick = onToggleOverlayQuick
+            )
+            TvFocusButton(
+                text = "تست",
+                icon = Icons.Default.PlayArrow,
+                accentColor = SubtitleYellow,
+                onClick = onTrigger45sTest
+            )
+            TvFocusButton(
+                text = "راه‌اندازی",
+                accentColor = palette.textPrimary,
+                onClick = onOpenWizard
+            )
         }
     }
 }
@@ -671,99 +621,81 @@ private fun TvOverlayPanel(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.card),
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.5.dp, palette.secondary),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "سرویس اورلی شناور روی HDMI و برنامه‌ها (SYSTEM_ALERT_WINDOW)",
-                    style = MaterialTheme.typography.titleMedium.copy(color = palette.textPrimary)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "زیرنویس‌های ۴ گروه (زیرنویس، راهنما، هدف، آزاد) به‌صورت مستقل روی تصویر بازی‌های HDMI نمایش داده می‌شوند.",
-                    style = MaterialTheme.typography.bodyMedium.copy(color = palette.textSecondary)
-                )
-            }
-        }
-
         if (!statusNotice.isNullOrBlank()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.5.dp, SubtitleYellow),
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, SubtitleYellow),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = statusNotice,
                     color = SubtitleYellow,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(16.dp)
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(14.dp)
                 )
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.surface),
-            shape = MaterialTheme.shapes.medium,
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (hasOverlayPermission) "مجوز Overlay تایید شده است" else "نیازمند مجوز Display over other apps",
+                        text = if (hasOverlayPermission) "مجوز نمایش روی برنامه‌ها فعال است" else "نیازمند مجوز نمایش روی برنامه‌ها",
                         color = if (hasOverlayPermission) palette.accent else AlertRed,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "اگر تلویزیون منوی مستقیم مجوز ندارد، از اپ موبایل XboxSub (بخش ADB ← نصب یا فعال‌سازی مجوزها) آن را با یک کلیک فعال کنید.",
+                        text = "از تنظیمات تلویزیون یا از بخش ADB در اپ موبایل فعال کنید.",
                         color = palette.textSecondary,
                         fontSize = 12.sp
                     )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvFocusButton(text = "بررسی مجدد", icon = Icons.Default.Refresh, accentColor = palette.textPrimary, onClick = onRefreshPermission)
+                    TvFocusButton(text = "بررسی", icon = Icons.Default.Refresh, accentColor = palette.textPrimary, onClick = onRefreshPermission)
                     if (!hasOverlayPermission) {
-                        TvFocusButton(text = "باز کردن تنظیمات مجوز", accentColor = palette.secondary, onClick = onRequestPermission)
+                        TvFocusButton(text = "تنظیمات مجوز", accentColor = palette.accent, onClick = onRequestPermission)
                     }
                 }
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.surface),
-            shape = MaterialTheme.shapes.medium,
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "وضعیت سرویس اورلی پس‌زمینه",
+                        text = "سرویس اورلی HDMI",
                         color = palette.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Text(
-                        text = if (isOverlayRunning) "سرویس فعال و آماده نمایش روی خروجی HDMI است" else "سرویس متوقف است",
+                        text = if (isOverlayRunning) "فعال • پنجره‌ها فقط هنگام نمایش متن ساخته می‌شوند (۰٪ بار اضافی)" else "متوقف",
                         color = palette.textSecondary,
                         fontSize = 12.sp
                     )
@@ -798,28 +730,28 @@ private fun TvWakeLockNetworkPanel(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.card),
-            shape = MaterialTheme.shapes.medium,
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.BatteryAlert, contentDescription = null, tint = if (isWakeLockActive) palette.accent else SubtitleYellow)
+                        Icon(TvIcons.Battery, contentDescription = null, tint = if (isWakeLockActive) palette.accent else SubtitleYellow, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "قفل بیداری WakeLock و روشن نگه‌داشتن صفحه", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(text = "قفل بیداری (WakeLock)", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                     Text(
-                        text = "مانع از خوابیدن پردازنده و قطع دریافت زیرنویس هنگام بازی از روی HDMI می‌شود.",
+                        text = "مانع قطع شدن دریافت زیرنویس هنگام بازی روی HDMI می‌شود.",
                         color = palette.textSecondary,
                         fontSize = 12.sp
                     )
@@ -833,50 +765,45 @@ private fun TvWakeLockNetworkPanel(
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.surface),
-            shape = MaterialTheme.shapes.medium,
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "پروتکل HTTP محلی XboxSub TV", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(text = "سرور محلی HTTP", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text(
-                        text = "IP: $tvIp • Port: $port • وضعیت: ${connectionState.titleFa} • بسته دریافتی: $receivedCount",
-                        color = palette.secondary,
+                        text = "$tvIp:$port • ${connectionState.titleFa} • دریافت: $receivedCount",
+                        color = palette.textSecondary,
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvFocusButton(text = "معافیت باتری", accentColor = SubtitleYellow, onClick = onRequestBatteryBypass)
-                    TvFocusButton(text = "راه‌اندازی مجدد سرور", icon = Icons.Default.Refresh, accentColor = palette.accent, onClick = onRestartServer)
+                    TvFocusButton(text = "ریستارت سرور", icon = Icons.Default.Refresh, accentColor = palette.accent, onClick = onRestartServer)
                 }
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.card),
-            shape = MaterialTheme.shapes.medium,
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Palette, contentDescription = null, tint = palette.accent)
+                    Icon(TvIcons.Palette, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "تم یکپارچه Material 3 (همگام با گوشی)",
-                        color = palette.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
+                    Text(text = "تم رنگی", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -894,30 +821,22 @@ private fun TvWakeLockNetworkPanel(
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = palette.surface),
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "XboxSub TV • توسعه‌دهنده: مهدی کمالی (Mahdi Kamali)",
-                    color = palette.accent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = "v${TvHttpServer.APP_VERSION_NAME}",
-                    color = palette.textSecondary,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 12.sp
-                )
-            }
+            Text(
+                text = "XboxSub TV • مهدی کمالی",
+                color = palette.textSecondary,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "v${TvHttpServer.APP_VERSION_NAME}",
+                color = palette.textSecondary,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp
+            )
         }
     }
 }
@@ -927,7 +846,7 @@ private fun requestBatteryIgnore(context: Context) {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val alreadyExempt = runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
     if (alreadyExempt) {
-        TvReceiverManager.setOverlayStatusMessage("معافیت باتری برای XboxSub TV از قبل فعال است.")
+        TvReceiverManager.setOverlayStatusMessage("معافیت باتری از قبل فعال است.")
         return
     }
     val candidates = listOf(
@@ -947,7 +866,7 @@ private fun requestBatteryIgnore(context: Context) {
         if (launched) return
     }
     TvReceiverManager.setOverlayStatusMessage(
-        "این تلویزیون صفحه مستقیم معافیت باتری ندارد؛ با نصب/فعال‌سازی از طریق ADB در اپ موبایل، معافیت باتری خودکار تنظیم می‌شود."
+        "معافیت باتری را از طریق بخش ADB اپ موبایل فعال کنید."
     )
 }
 

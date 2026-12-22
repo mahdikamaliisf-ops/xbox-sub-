@@ -9,6 +9,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -30,12 +32,11 @@ data class HttpResponsePayload(
 object TvHttpServer {
     private const val TAG = "TvHttpServer"
     private const val PROTOCOL_VERSION = 1
-    const val APP_VERSION_NAME = "2.5.0"
-    const val APP_VERSION_CODE = 7
+    const val APP_VERSION_NAME = "2.6.0"
+    const val APP_VERSION_CODE = 8
 
     private val MULTI_SLASH_REGEX = Regex("/+")
-    private val NEWLINE_REGEX = Regex("\\r?\\n")
-    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val socketPermits = Semaphore(permits = 4)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var acceptJob: Job? = null
@@ -66,12 +67,11 @@ object TvHttpServer {
                     try {
                         val candidate = ServerSocket()
                         candidate.reuseAddress = true
-                        candidate.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), 64)
+                        candidate.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), 16)
                         ss = candidate
                         break
                     } catch (e: BindException) {
                         lastError = e
-                        Log.w(TAG, "Bind attempt $attempt on port $port failed: ${e.message}")
                         delay(350L)
                     } catch (e: Exception) {
                         lastError = e
@@ -94,17 +94,18 @@ object TvHttpServer {
                     serverSocket = ss
                     boundPort = ss.localPort
                     onStateChange(TvConnectionState.LISTENING)
-                    Log.i(TAG, "XboxSub TV HTTP Server listening on 0.0.0.0:$boundPort")
 
                     while (isActive && !manuallyStopped && !ss.isClosed) {
                         val client = ss.accept()
                         launch {
-                            handleSocket(client)
+                            socketPermits.withPermit {
+                                handleSocket(client)
+                            }
                         }
                     }
                 } catch (e: Exception) {
                     if (isActive && !manuallyStopped) {
-                        Log.w(TAG, "HTTP server socket interrupted on port $port (${e.message}), auto-restarting...")
+                        Log.w(TAG, "HTTP server socket interrupted: ${e.message}")
                         runCatching { ss.close() }
                         serverSocket = null
                         delay(600L)
@@ -131,28 +132,24 @@ object TvHttpServer {
 
     private fun handleSocket(socket: Socket) {
         try {
-            socket.soTimeout = 5000
+            socket.soTimeout = 4000
             runCatching { socket.tcpNoDelay = true }
-            val input = BufferedInputStream(socket.getInputStream())
+            val input = BufferedInputStream(socket.getInputStream(), 2048)
             val request = readHttpRequest(input)
             val response = if (request == null) {
-                HttpResponsePayload(400, "Bad Request", JSONObject().apply {
-                    put("ok", false)
-                    put("error", "malformed_http_request")
-                }.toString())
+                HttpResponsePayload(400, "Bad Request", """{"ok":false,"error":"malformed_http_request"}""")
             } else {
                 routeRequest(request.first, request.second, request.third)
             }
 
             val isHead = request?.first.equals("HEAD", ignoreCase = true)
             val bodyBytes = response.bodyJson.toByteArray(Charsets.UTF_8)
-            val headers = buildString {
-                append("HTTP/1.1 ${response.statusCode} ${response.statusText}\r\n")
+            val headers = buildString(160) {
+                append("HTTP/1.1 ").append(response.statusCode).append(' ').append(response.statusText).append("\r\n")
                 append("Content-Type: application/json; charset=utf-8\r\n")
-                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Content-Length: ").append(bodyBytes.size).append("\r\n")
                 append("Connection: close\r\n")
-                append("X-XboxSub-Protocol: $PROTOCOL_VERSION\r\n")
-                append("\r\n")
+                append("X-XboxSub-Protocol: ").append(PROTOCOL_VERSION).append("\r\n\r\n")
             }
             val out = socket.getOutputStream()
             out.write(headers.toByteArray(Charsets.US_ASCII))
@@ -160,13 +157,33 @@ object TvHttpServer {
                 out.write(bodyBytes)
             }
             out.flush()
-        } catch (e: Exception) {
-            Log.w(TAG, "Socket handling failed: ${e.message}")
+        } catch (_: Exception) {
+            // Silent on transient mobile client disconnects to keep TV logcat clean
         } finally {
             try {
                 socket.close()
             } catch (_: Exception) {}
         }
+    }
+
+    /**
+     * Zero-Regex fast-path for high-frequency subtitle/heartbeat/ping routes.
+     */
+    private fun normalizeHttpPathFast(rawTarget: String): String {
+        val len = rawTarget.length
+        if (len in 1..20 && rawTarget[0] == '/' &&
+            rawTarget.indexOf('?') == -1 &&
+            rawTarget.indexOf("//") == -1 &&
+            rawTarget.indexOf("://") == -1
+        ) {
+            val trimmed = if (len > 1 && rawTarget[len - 1] == '/') rawTarget.substring(0, len - 1) else rawTarget
+            when (trimmed) {
+                "/overlay", "/heartbeat", "/ping", "/status", "/health", "/clear", "/settings", "/version", "/profiles" -> {
+                    return trimmed
+                }
+            }
+        }
+        return normalizeHttpPath(rawTarget)
     }
 
     fun normalizeHttpPath(rawTarget: String): String {
@@ -192,10 +209,10 @@ object TvHttpServer {
     }
 
     /**
-     * Reads HTTP request line, headers, and optional Content-Length body.
+     * Reads HTTP request line, headers, and optional Content-Length body without Regex overhead.
      */
     fun readHttpRequest(input: InputStream): Triple<String, String, String>? {
-        val headerBuffer = ByteArrayOutputStream()
+        val headerBuffer = ByteArrayOutputStream(256)
         var prev3 = 0
         var prev2 = 0
         var prev1 = 0
@@ -218,25 +235,41 @@ object TvHttpServer {
         val headerText = headerBuffer.toString(Charsets.UTF_8.name())
         if (headerText.isBlank()) return null
 
-        val lines = headerText.split(NEWLINE_REGEX)
-        val requestLine = lines.firstOrNull { it.isNotBlank() }?.trim() ?: return null
-        val parts = requestLine.split(WHITESPACE_REGEX)
-        if (parts.size < 2) return null
-
-        val method = parts[0].uppercase()
-        val rawPath = normalizeHttpPath(parts[1])
-
+        var method = ""
+        var rawPath = ""
         var contentLength = 0
-        for (line in lines.drop(1)) {
-            val idx = line.indexOf(':')
-            if (idx > 0) {
-                val name = line.substring(0, idx).trim()
-                val value = line.substring(idx + 1).trim()
-                if (name.equals("Content-Length", ignoreCase = true)) {
-                    contentLength = value.toIntOrNull()?.coerceIn(0, 1024 * 256) ?: 0
+        var sawRequestLine = false
+
+        var start = 0
+        val textLen = headerText.length
+        while (start < textLen) {
+            val nl = headerText.indexOf('\n', start).let { if (it == -1) textLen else it }
+            val lineEnd = if (nl > start && headerText[nl - 1] == '\r') nl - 1 else nl
+            if (lineEnd > start) {
+                val line = headerText.substring(start, lineEnd).trim()
+                if (line.isNotEmpty()) {
+                    if (!sawRequestLine) {
+                        val sp1 = line.indexOf(' ')
+                        if (sp1 <= 0) return null
+                        method = line.substring(0, sp1).uppercase()
+                        var pStart = sp1 + 1
+                        while (pStart < line.length && line[pStart] == ' ') pStart++
+                        val sp2 = line.indexOf(' ', pStart).let { if (it == -1) line.length else it }
+                        if (sp2 <= pStart) return null
+                        rawPath = normalizeHttpPathFast(line.substring(pStart, sp2))
+                        sawRequestLine = true
+                    } else {
+                        val colon = line.indexOf(':')
+                        if (colon > 0 && line.regionMatches(0, "content-length", 0, 14, ignoreCase = true) && colon == 14) {
+                            contentLength = line.substring(colon + 1).trim().toIntOrNull()?.coerceIn(0, 1024 * 256) ?: 0
+                        }
+                    }
                 }
             }
+            start = nl + 1
         }
+
+        if (!sawRequestLine) return null
 
         val body = if (contentLength > 0) {
             val bytes = ByteArray(contentLength)
@@ -257,7 +290,7 @@ object TvHttpServer {
      */
     fun routeRequest(method: String, rawPath: String, body: String): HttpResponsePayload {
         val normalizedMethod = method.trim().uppercase()
-        val path = normalizeHttpPath(rawPath)
+        val path = normalizeHttpPathFast(rawPath)
         return try {
             when {
                 (normalizedMethod == "GET" || normalizedMethod == "HEAD") &&

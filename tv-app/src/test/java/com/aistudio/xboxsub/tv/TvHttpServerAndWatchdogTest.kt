@@ -35,8 +35,8 @@ class TvHttpServerAndWatchdogTest {
         val pingJson = JSONObject(ping.bodyJson)
         assertTrue(pingJson.getBoolean("ok"))
         assertEquals("XboxSub-TV", pingJson.getString("app"))
-        assertEquals(7, pingJson.getInt("versionCode"))
-        assertEquals("2.5.0", pingJson.getString("versionName"))
+        assertEquals(8, pingJson.getInt("versionCode"))
+        assertEquals("2.6.0", pingJson.getString("versionName"))
 
         val rootPing = TvHttpServer.routeRequest("GET", "/", "")
         assertEquals(200, rootPing.statusCode)
@@ -49,7 +49,7 @@ class TvHttpServerAndWatchdogTest {
         assertEquals(200, ver.statusCode)
         val verJson = JSONObject(ver.bodyJson)
         assertEquals("com.aistudio.xboxsub.tv", verJson.getString("packageName"))
-        assertEquals(7, verJson.getInt("versionCode"))
+        assertEquals(8, verJson.getInt("versionCode"))
     }
 
     @Test
@@ -539,5 +539,131 @@ class TvHttpServerAndWatchdogTest {
         val formattedDialogue = TvSpeakerFormatter.format(dialogue, 0xFFFFFFFF.toInt())
         assertTrue(formattedDialogue is android.text.Spanned)
         assertTrue(formattedDialogue.toString().contains("آرتور:"))
+    }
+
+    @Test
+    fun `auto fit layout shrinks text cleanly inside micro boxes including 2x3 px without clipping`() {
+        // Extreme 2x3 px box with a full sentence
+        val microRes = TvAutoFitLayout.fitText(
+            text = "این یک دیالوگ کامل است که باید بدون بریدگی جا شود",
+            maxFontSizeSp = 32f,
+            minFontSizeSp = 1f,
+            boxWidthPx = 2,
+            boxHeightPx = 3,
+            requestedPadPx = 16,
+            scaledDensity = 2.0f
+        )
+        assertTrue(microRes.fitsStrictly)
+        assertEquals(0, microRes.horizontalPadPx)
+        assertEquals(0, microRes.verticalPadPx)
+        assertFalse(microRes.allowsShadow)
+        assertTrue(microRes.fittedPx <= 1.0f)
+
+        // Compact 40x20 px box
+        val tinyRes = TvAutoFitLayout.fitText(
+            text = "سلام دوست من",
+            maxFontSizeSp = 30f,
+            minFontSizeSp = 1f,
+            boxWidthPx = 40,
+            boxHeightPx = 20,
+            requestedPadPx = 14,
+            scaledDensity = 2.0f
+        )
+        assertTrue(tinyRes.fitsStrictly)
+        assertTrue(tinyRes.fittedPx < 30f * 2.0f)
+        assertTrue(tinyRes.horizontalPadPx <= 5)
+
+        // Bold speaker Spannable inside a compact 120x36 px box
+        val dialogue = TvSpeakerFormatter.format(
+            "آرتور: وقت نداریم، الان حرکت می‌کنیم!",
+            0xFFFFFFFF.toInt()
+        )
+        val spannedRes = TvAutoFitLayout.fitText(
+            text = dialogue,
+            maxFontSizeSp = 34f,
+            minFontSizeSp = 1f,
+            boxWidthPx = 120,
+            boxHeightPx = 36,
+            requestedPadPx = 12,
+            scaledDensity = 2.0f
+        )
+        assertTrue(spannedRes.fitsStrictly)
+        assertTrue(spannedRes.fittedSp < 34f)
+    }
+
+    @Test
+    fun `watchdog delay sleeps 10s when idle or sticky and wakes precisely for expiring subtitles`() {
+        val now = 1_000_000L
+
+        // Idle & standby -> 10s
+        assertEquals(
+            10_000L,
+            TvReceiverManager.computeWatchdogDelayMs(
+                nowMs = now,
+                activeSubtitles = emptyMap(),
+                connectionState = TvConnectionState.STANDBY,
+                lastHeartbeatMs = 0L
+            )
+        )
+
+        // Sticky subtitle with fresh heartbeat -> 10s
+        val sticky = mapOf(
+            TvGroupType.SUBTITLE to TvGroupSubtitleState(
+                group = TvGroupType.SUBTITLE,
+                text = "ثابت",
+                sequence = 1L,
+                timestampMs = now,
+                expiresAtMs = Long.MAX_VALUE
+            )
+        )
+        assertEquals(
+            10_000L,
+            TvReceiverManager.computeWatchdogDelayMs(
+                nowMs = now,
+                activeSubtitles = sticky,
+                connectionState = TvConnectionState.CONNECTED,
+                lastHeartbeatMs = now
+            )
+        )
+
+        // Timed subtitle expiring in 1800ms -> wakes at 1800ms
+        val expiring = mapOf(
+            TvGroupType.SUBTITLE to TvGroupSubtitleState(
+                group = TvGroupType.SUBTITLE,
+                text = "زمان‌دار",
+                sequence = 2L,
+                timestampMs = now,
+                expiresAtMs = now + 1_800L
+            )
+        )
+        assertEquals(
+            1_800L,
+            TvReceiverManager.computeWatchdogDelayMs(
+                nowMs = now,
+                activeSubtitles = expiring,
+                connectionState = TvConnectionState.CONNECTED,
+                lastHeartbeatMs = now
+            )
+        )
+
+        // Already expired subtitle -> clamped to 250ms minimum
+        val expired = mapOf(
+            TvGroupType.SUBTITLE to TvGroupSubtitleState(
+                group = TvGroupType.SUBTITLE,
+                text = "منقضی",
+                sequence = 3L,
+                timestampMs = now - 5_000L,
+                expiresAtMs = now - 100L
+            )
+        )
+        assertEquals(
+            250L,
+            TvReceiverManager.computeWatchdogDelayMs(
+                nowMs = now,
+                activeSubtitles = expired,
+                connectionState = TvConnectionState.CONNECTED,
+                lastHeartbeatMs = now
+            )
+        )
     }
 }
