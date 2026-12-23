@@ -28,6 +28,7 @@ import com.example.service.ScreenCaptureBridge
 import com.example.service.ScreenCaptureService
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +54,10 @@ import kotlinx.coroutines.withContext
 class XboxSubRuntimeHost private constructor(context: Context) {
 
     val appContext: Context = context.applicationContext
-    val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val runtimeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        CrashLogManager.recordNonFatal(appContext, "runtimeScope", throwable)
+    }
+    val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + runtimeExceptionHandler)
 
     val prefsRepo = PreferencesRepository(appContext)
     val db = AppDatabase.getInstance(appContext)
@@ -102,8 +106,15 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     private val _ttsDiagnosticMessage = MutableStateFlow("")
     val ttsDiagnosticMessage: StateFlow<String> = _ttsDiagnosticMessage.asStateFlow()
 
+    private data class FailedHashBackoff(
+        val hash: String,
+        val attempts: Int,
+        val nextRetryAfterMs: Long
+    )
+
     private val lastCameraFrameProcessedMs = AtomicLong(0L)
     private val lastTranslatedHashByZone = ConcurrentHashMap<Int, String>()
+    private val failedHashBackoffByZone = ConcurrentHashMap<Int, FailedHashBackoff>()
     private val latestSequenceByZone = ConcurrentHashMap<Int, Long>()
     private val latestPublishedSeqByGroup = ConcurrentHashMap<ZoneGroup, Long>()
     private val currentlyDisplayedTextByGroup = ConcurrentHashMap<ZoneGroup, String>()
@@ -131,6 +142,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     var isTvHttpConnected: Boolean = false
 
     init {
+        CrashLogManager.install(appContext)
         runtimeScope.launch(Dispatchers.IO) {
             subtitleScriptEngine.refreshLibrary(appContext)
             val s = settings.value
@@ -148,8 +160,6 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             }
             if (s.ttsEnabled) {
                 ttsManager.warmUp(s.voiceGender, s.ttsEngineMode)
-            } else {
-                ttsManager.warmUp(s.voiceGender, com.example.model.TtsEngineMode.OFFLINE_LOCAL)
             }
         }
 
@@ -368,13 +378,22 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     private fun startIdleKeepaliveLoop() {
         if (idleKeepaliveJob?.isActive == true) return
         idleKeepaliveJob = runtimeScope.launch(Dispatchers.IO) {
+            var lastWarmupMs = 0L
             while (_isLiveOcrRunning.value) {
-                kotlinx.coroutines.delay(20_000L)
+                kotlinx.coroutines.delay(10_000L)
                 if (!_isLiveOcrRunning.value) break
-                val idleMs = System.currentTimeMillis() - lastActivityTimestampMs.get()
-                if (idleMs >= 18_000L) {
+                val now = System.currentTimeMillis()
+                val idleMs = now - lastActivityTimestampMs.get()
+                val cfg = settings.value
+                val tvIp = cfg.tvIpAddress.trim()
+                if (isTvHttpConnected && tvIp.isNotEmpty() && idleMs >= 9_000L) {
+                    val wifi = resolveCachedWifiNetwork()
+                    tvHttpClient.sendHeartbeat(tvIp, cfg.tvHttpPort, wifi)
+                }
+                if (idleMs >= 18_000L && (now - lastWarmupMs) >= 18_000L) {
+                    lastWarmupMs = now
                     lastZoneVisualFingerprint.clear()
-                    if (!settings.value.isXsubModeEnabled) {
+                    if (!cfg.isXsubModeEnabled) {
                         translationManager.resetTransientCooldowns()
                         translationManager.warmUpOnlineConnection()
                     }
@@ -408,7 +427,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             if (!settings.value.isXsubModeEnabled) {
                 translationManager.resetTransientCooldowns()
                 runtimeScope.launch(Dispatchers.IO) {
-                    translationManager.warmUpOnlineConnection()
+                    translationManager.warmUpAllFastPaths()
                 }
             }
             if (settings.value.ttsEnabled) {
@@ -425,6 +444,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             lastDisplayedTouchMsByGroup.clear()
             stability.resetAll()
             lastTranslatedHashByZone.clear()
+            failedHashBackoffByZone.clear()
             lastZoneVisualFingerprint.clear()
         }
     }
@@ -446,6 +466,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             if (languageChanged || engineChanged) {
                 translationManager.clearCache()
                 lastTranslatedHashByZone.clear()
+                failedHashBackoffByZone.clear()
                 stability.resetAll()
             }
             if (languageChanged) {
@@ -515,6 +536,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         val current = settings.value
         val activeGameId = current.activeXsubGameId
         lastTranslatedHashByZone.clear()
+        failedHashBackoffByZone.clear()
         stability.resetAll()
         subtitleScriptEngine.setEnabled(enabled)
         updateSettings { it.copy(isXsubModeEnabled = enabled) }
@@ -546,6 +568,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
     fun selectXsubGame(gameId: String, enableMode: Boolean = true) {
         runtimeScope.launch(Dispatchers.IO) {
             lastTranslatedHashByZone.clear()
+            failedHashBackoffByZone.clear()
             stability.resetAll()
             val res = subtitleScriptEngine.loadGameById(appContext, gameId, enabled = enableMode)
             res.onSuccess { doc ->
@@ -808,6 +831,11 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         } else {
             "ضبط زنده صفحه فعال است؛ در حال ترجمه و خوانش زیرنویس در پس‌زمینه..."
         }
+        if (!settings.value.isXsubModeEnabled) {
+            runtimeScope.launch(Dispatchers.IO) {
+                translationManager.warmUpAllFastPaths()
+            }
+        }
         if (settings.value.ttsEnabled) {
             ttsManager.warmUp(settings.value.voiceGender, settings.value.ttsEngineMode)
         }
@@ -837,7 +865,8 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             imageProxy.close()
             return
         }
-        if (!stability.tryAcquireFrameSlot()) {
+        val slotToken = stability.tryAcquireFrameSlotToken(now)
+        if (slotToken <= 0L) {
             imageProxy.close()
             return
         }
@@ -845,31 +874,41 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         lastCameraFrameProcessedMs.set(now)
         runtimeScope.launch(Dispatchers.Default) {
             var fullBitmap: Bitmap? = null
+            var handedOffToProcessor = false
             try {
-                fullBitmap = OcrTextPipeline.imageProxyToUprightBitmap(imageProxy)
+                try {
+                    fullBitmap = OcrTextPipeline.imageProxyToUprightBitmap(imageProxy)
+                } finally {
+                    imageProxy.close()
+                }
+                if (fullBitmap != null) {
+                    handedOffToProcessor = true
+                    processBitmapInternal(fullBitmap, recycleSource = true, slotToken = slotToken)
+                }
             } finally {
-                imageProxy.close()
-            }
-
-            if (fullBitmap != null) {
-                processBitmapInternal(fullBitmap, recycleSource = true)
-            } else {
-                stability.releaseFrameSlot()
+                if (!handedOffToProcessor) {
+                    stability.releaseFrameSlot(slotToken)
+                }
             }
         }
     }
 
     private fun processCapturedBitmapFrame(bitmap: Bitmap, recycleAfter: Boolean) {
-        if (!stability.tryAcquireFrameSlot()) {
+        val slotToken = stability.tryAcquireFrameSlotToken()
+        if (slotToken <= 0L) {
             if (recycleAfter) bitmap.recycle()
             return
         }
         runtimeScope.launch(Dispatchers.Default) {
-            processBitmapInternal(bitmap, recycleSource = recycleAfter)
+            processBitmapInternal(bitmap, recycleSource = recycleAfter, slotToken = slotToken)
         }
     }
 
-    private suspend fun processBitmapInternal(sourceBitmap: Bitmap, recycleSource: Boolean) {
+    private suspend fun processBitmapInternal(
+        sourceBitmap: Bitmap,
+        recycleSource: Boolean,
+        slotToken: Long
+    ) {
         val cfg = settings.value
         val activeZones = zones.value.filter { it.isActive }
         val recognizedResults: List<Triple<ZoneConfig, String?, Boolean>> = try {
@@ -892,12 +931,11 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
                         val fingerprint = OcrTextPipeline.computeZoneVisualFingerprint(cropped)
                         val prevFp = lastZoneVisualFingerprint[zone.id]
-                        // High-efficiency skip: when pixels are 100% identical to the previous scan, skip redundant
-                        // ML Kit work (up to 360ms while a subtitle is locked, or 220ms while idle).
-                        // The VERY FIRST frame where any white/colored subtitle appears changes the fingerprint
-                        // immediately and triggers OCR with zero delay!
+                        // High-efficiency skip: when pixels match the previous scan, skip redundant
+                        // ML Kit work (up to 140ms while a subtitle is locked, or 85ms while idle) so rapid
+                        // GTA V dialogue cuts are never missed.
                         val hasActiveSubtitle = stability.getActiveHash(zone.id) != null
-                        val maxSkipWindowMs = if (hasActiveSubtitle) 360L else 220L
+                        val maxSkipWindowMs = if (hasActiveSubtitle) 140L else 85L
                         if (fingerprint != 0L &&
                             prevFp != null &&
                             prevFp.first == fingerprint &&
@@ -917,12 +955,13 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                                 targetLanguage = cfg.targetLanguage,
                                 whiteSubtitleBoost = cfg.whiteSubtitleBoostEnabled
                             )
-                        } catch (e: Exception) {
+                        } catch (t: Throwable) {
+                            CrashLogManager.recordNonFatal(appContext, "OCR", t)
                             _operationStatus.value = OperationStatus.FAILED
-                            _statusBannerMessage.value = "خطای OCR کادر ${zone.group.titleFa}: ${e.message}"
+                            _statusBannerMessage.value = "خطای OCR کادر ${zone.group.titleFa}: ${t.message ?: t.javaClass.simpleName}"
                             null
                         } finally {
-                            cropped.recycle()
+                            if (!cropped.isRecycled) cropped.recycle()
                         }
                         Triple(zone, text, false)
                     }
@@ -932,7 +971,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             if (recycleSource && !sourceBitmap.isRecycled) {
                 sourceBitmap.recycle()
             }
-            stability.releaseFrameSlot()
+            stability.releaseFrameSlot(slotToken)
         }
 
         val glossarySnap = cachedGlossary.value
@@ -957,6 +996,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
 
             if (decision.shouldClearOverlay) {
                 lastTranslatedHashByZone.remove(zone.id)
+                failedHashBackoffByZone.remove(zone.id)
                 latestSequenceByZone[zone.id] = decision.sequenceNumber
                 zoneWorkJobs.remove(zone.id)?.cancel()
                 runtimeScope.launch { clearZoneOutput(zone) }
@@ -967,7 +1007,21 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 decision.contentHash.isNotEmpty() &&
                 lastTranslatedHashByZone[zone.id] != decision.contentHash
             ) {
-                lastActivityTimestampMs.set(System.currentTimeMillis())
+                val nowMs = System.currentTimeMillis()
+                val existingBackoff = failedHashBackoffByZone[zone.id]
+                val isSameFailedHash = existingBackoff != null && existingBackoff.hash == decision.contentHash
+                if (isSameFailedHash && nowMs < existingBackoff!!.nextRetryAfterMs) {
+                    // Hold off hammering the same failing sentence every ~70ms; let next frame retry after backoff.
+                    stability.invalidateZone(zone.id)
+                    continue
+                }
+                if (existingBackoff != null && !isSameFailedHash) {
+                    failedHashBackoffByZone.remove(zone.id)
+                }
+                if (!isSameFailedHash) {
+                    // Only refresh idle timestamp on brand-new subtitles so idleKeepaliveLoop can recover persistent outages.
+                    lastActivityTimestampMs.set(nowMs)
+                }
                 lastTranslatedHashByZone[zone.id] = decision.contentHash
                 latestSequenceByZone[zone.id] = decision.sequenceNumber
                 zoneWorkJobs.remove(zone.id)?.cancel()
@@ -998,6 +1052,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         val subtitleZone = zones.value.firstOrNull { it.group == ZoneGroup.SUBTITLE } ?: zones.value.first()
         val seq = stability.nextManualSequence()
         latestSequenceByZone[subtitleZone.id] = seq
+        translationManager.resetTransientCooldowns()
         val glossarySnap = historyRepo.getGlossarySnapshot()
         handleApprovedZoneText(
             zone = subtitleZone,
@@ -1068,6 +1123,18 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         when (result) {
             is TranslationResult.Error -> {
                 if (contentHash.isNotEmpty() && lastTranslatedHashByZone[zone.id] == contentHash) {
+                    val prev = failedHashBackoffByZone[zone.id]
+                    val attempts = if (prev != null && prev.hash == contentHash) prev.attempts + 1 else 1
+                    val retryDelayMs = when (attempts) {
+                        1 -> 1_200L
+                        2 -> 2_500L
+                        else -> 4_500L
+                    }
+                    failedHashBackoffByZone[zone.id] = FailedHashBackoff(
+                        hash = contentHash,
+                        attempts = attempts,
+                        nextRetryAfterMs = System.currentTimeMillis() + retryDelayMs
+                    )
                     lastTranslatedHashByZone.remove(zone.id)
                     stability.invalidateZone(zone.id)
                 }
@@ -1075,6 +1142,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
                 _statusBannerMessage.value = result.reasonFa
             }
             is TranslationResult.Success -> {
+                failedHashBackoffByZone.remove(zone.id)
                 deliverTranslatedSubtitle(
                     zone = zone,
                     cleanSource = cleanEnglish,
@@ -1109,9 +1177,13 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         }
 
         // Zero-Flicker Idempotent Display:
-        // If newDisplayText == currentlyDisplayedText, ONLY extend the hold timer —
+        // If newDisplayText == currentlyDisplayedText within the last 12s, ONLY extend the hold timer —
         // do NOT re-render overlay UI, re-animate, re-record history, or re-push to TV.
-        if (currentlyDisplayedTextByGroup[zone.group] == fa) {
+        val lastTouchMs = lastDisplayedTouchMsByGroup[zone.group] ?: 0L
+        if (enforceLatestSequence &&
+            currentlyDisplayedTextByGroup[zone.group] == fa &&
+            (nowMs - lastTouchMs) < 12_000L
+        ) {
             lastDisplayedTouchMsByGroup[zone.group] = nowMs
             latestPublishedSeqByGroup[zone.group] = maxOf(prevPublishedSeq, sequence)
             return
@@ -1129,6 +1201,8 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             nextMap[zone.group] = fa
             _activeSubtitlesByGroup.value = nextMap
             OverlayBridge.updatePayload { it.copy(activeTexts = nextMap) }
+        } else if (!enforceLatestSequence) {
+            _statusBannerMessage.value = "ترجمه انجام شد اما نمایش روی گوشی غیرفعال است."
         }
 
         // Launch TTS immediately in parallel on process-scoped runtimeScope — works inside and outside app!
@@ -1143,37 +1217,42 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             }
         }
 
-        // Persist DB history and push ONLY subtitle text to TV overlay (never push /settings!)
-        coroutineScope {
-            launch(Dispatchers.IO) {
-                historyRepo.recordApprovedTranslation(
-                    gameTitle = settingsSnapshot.currentGameTitle,
-                    groupId = zone.group.id,
+        // Persist DB history and push ONLY subtitle text to TV overlay without stalling the zone job!
+        runtimeScope.launch(Dispatchers.IO) {
+            historyRepo.recordApprovedTranslation(
+                gameTitle = settingsSnapshot.currentGameTitle,
+                groupId = zone.group.id,
+                translatedText = fa,
+                rawOriginalText = cleanSource,
+                saveRaw = settingsSnapshot.saveRawTextInHistory,
+                sequenceNumber = sequence
+            )
+        }
+        val tvIp = settingsSnapshot.tvIpAddress.trim()
+        if (tvIp.isNotEmpty() && zone.destination != DisplayDestination.PHONE_ONLY) {
+            runtimeScope.launch(Dispatchers.IO) {
+                val wifiNet = resolveCachedWifiNetwork()
+                val tvRes = tvHttpClient.sendOverlay(
+                    ip = tvIp,
+                    port = settingsSnapshot.tvHttpPort,
+                    group = zone.group,
                     translatedText = fa,
-                    rawOriginalText = cleanSource,
-                    saveRaw = settingsSnapshot.saveRawTextInHistory,
-                    sequenceNumber = sequence
-                )
-            }
-            val tvIp = settingsSnapshot.tvIpAddress.trim()
-            if (tvIp.isNotEmpty() && zone.destination != DisplayDestination.PHONE_ONLY) {
-                launch(Dispatchers.IO) {
-                    val wifiNet = resolveCachedWifiNetwork()
-                    tvHttpClient.sendOverlay(
-                        ip = tvIp,
-                        port = settingsSnapshot.tvHttpPort,
-                        group = zone.group,
-                        translatedText = fa,
-                        sequence = sequence,
-                        ttlMs = 0L,
-                        isTest = false,
-                        wifiNetwork = wifiNet,
-                        onPortRecovered = { recoveredPort ->
-                            if (recoveredPort != settings.value.tvHttpPort) {
-                                updateSettings { it.copy(tvHttpPort = recoveredPort) }
-                            }
+                    sequence = sequence,
+                    ttlMs = 0L,
+                    isTest = !enforceLatestSequence,
+                    wifiNetwork = wifiNet,
+                    onPortRecovered = { recoveredPort ->
+                        if (recoveredPort != settings.value.tvHttpPort) {
+                            updateSettings { it.copy(tvHttpPort = recoveredPort) }
                         }
-                    )
+                    },
+                    onSequenceSynced = { syncedSeq ->
+                        stability.advanceSequencePast(syncedSeq)
+                    }
+                )
+                if (!enforceLatestSequence && tvRes.isFailure) {
+                    _statusBannerMessage.value = tvRes.exceptionOrNull()?.message
+                        ?: "ترجمه روی گوشی انجام شد اما ارسال به تلویزیون ناموفق بود."
                 }
             }
         }
@@ -1200,12 +1279,19 @@ class XboxSubRuntimeHost private constructor(context: Context) {
             _statusBannerMessage.value = "برای دکمه شناور، مجوز «نمایش روی برنامه‌های دیگر» الزامی است."
             return false
         }
-        ContextCompat.startForegroundService(appContext, FloatingOverlayService.createStartIntent(appContext))
-        return true
+        return try {
+            ContextCompat.startForegroundService(appContext, FloatingOverlayService.createStartIntent(appContext))
+            true
+        } catch (t: Throwable) {
+            CrashLogManager.recordNonFatal(appContext, "startFloatingOverlay", t)
+            _operationStatus.value = OperationStatus.FAILED
+            _statusBannerMessage.value = "سیستم اجازه اجرای دکمه شناور در پس‌زمینه را نداد؛ در تنظیمات گوشی «نمایش پنجره بازشو» را روشن کنید."
+            false
+        }
     }
 
     fun stopFloatingOverlayService() {
-        appContext.startService(FloatingOverlayService.createStopIntent(appContext))
+        runCatching { appContext.startService(FloatingOverlayService.createStopIntent(appContext)) }
     }
 
     fun startScreenCapture(resultCode: Int, data: Intent) {
@@ -1219,17 +1305,24 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         lastZoneVisualFingerprint.clear()
         if (!settings.value.isXsubModeEnabled) {
             runtimeScope.launch(Dispatchers.IO) {
-                translationManager.warmUpOnlineConnection()
+                translationManager.warmUpAllFastPaths()
             }
         }
         if (settings.value.ttsEnabled) {
             ttsManager.warmUp(settings.value.voiceGender, settings.value.ttsEngineMode)
         }
-        ContextCompat.startForegroundService(
-            appContext,
-            ScreenCaptureService.createStartIntent(appContext, resultCode, data)
-        )
-        startFloatingOverlayService()
+        try {
+            ContextCompat.startForegroundService(
+                appContext,
+                ScreenCaptureService.createStartIntent(appContext, resultCode, data)
+            )
+            startFloatingOverlayService()
+        } catch (t: Throwable) {
+            CrashLogManager.recordNonFatal(appContext, "startScreenCapture", t)
+            _isLiveOcrRunning.value = false
+            _operationStatus.value = OperationStatus.FAILED
+            _statusBannerMessage.value = "شروع سرویس ضبط صفحه مسدود شد؛ محدودیت باتری گوشی را روی «بدون محدودیت» بگذارید."
+        }
     }
 
     fun stopScreenCapture() {
@@ -1251,6 +1344,7 @@ class XboxSubRuntimeHost private constructor(context: Context) {
         lastDisplayedTouchMsByGroup.clear()
         stability.resetAll()
         lastTranslatedHashByZone.clear()
+        failedHashBackoffByZone.clear()
         ScreenCaptureBridge.updateCapturing(false, null)
         OverlayBridge.setRunning(false)
         OverlayBridge.updatePayload {

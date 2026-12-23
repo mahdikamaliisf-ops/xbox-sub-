@@ -440,11 +440,18 @@ class TvOverlayService : Service() {
         ellipsize = null
         maxLines = Int.MAX_VALUE
         isSingleLine = false
+        textDirection = View.TEXT_DIRECTION_ANY_RTL
         setLayerType(View.LAYER_TYPE_NONE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
             hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
         }
+    }
+
+    private fun applyTextDirectionForContent(tv: TextView, text: CharSequence) {
+        val isRtl = TvAutoFitLayout.containsRtlScript(text)
+        tv.textDirection = if (isRtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
+        tv.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
     }
 
     private fun createWindowParams(windowType: Int): WindowManager.LayoutParams =
@@ -620,7 +627,8 @@ class TvOverlayService : Service() {
                     // Always apply exact pixel size matching StaticLayout so zero characters ever overflow
                     tv.setLineSpacing(0f, fit.lineSpacingMultiplier)
                     tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, fit.fittedPx)
-                    if (decision.textChanged || decision.geometryChanged) {
+                    if (decision.textChanged || decision.geometryChanged || decision.styleChanged) {
+                        applyTextDirectionForContent(tv, formattedText)
                         tv.text = formattedText
                     }
 
@@ -656,6 +664,7 @@ class TvOverlayService : Service() {
             try {
                 wm.addView(tv, lp)
                 groupAttached[group] = true
+                TvReceiverManager.setOverlayStatusMessage(null)
                 return
             } catch (t: Throwable) {
                 lastError = t

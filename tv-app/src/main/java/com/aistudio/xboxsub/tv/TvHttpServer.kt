@@ -36,7 +36,7 @@ object TvHttpServer {
     const val APP_VERSION_CODE = 8
 
     private val MULTI_SLASH_REGEX = Regex("/+")
-    private val socketPermits = Semaphore(permits = 4)
+    private val socketPermits = Semaphore(permits = 12)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var acceptJob: Job? = null
@@ -132,7 +132,7 @@ object TvHttpServer {
 
     private fun handleSocket(socket: Socket) {
         try {
-            socket.soTimeout = 4000
+            socket.soTimeout = 2500
             runCatching { socket.tcpNoDelay = true }
             val input = BufferedInputStream(socket.getInputStream(), 2048)
             val request = readHttpRequest(input)
@@ -335,7 +335,7 @@ object TvHttpServer {
                     val group = TvGroupType.fromId(json.optString("group", "SUBTITLE"))
                     val text = json.optString("text", "")
                     val seq = json.optLong("sequence", 0L)
-                    val ttlMs = if (json.has("ttlMs")) json.optLong("ttlMs") else null
+                    val ttlMs = if (json.has("ttlMs") && !json.isNull("ttlMs")) json.optLong("ttlMs") else null
                     val isTest = json.optBoolean("isTest", false)
                     val res = TvReceiverManager.handleIncomingOverlay(
                         group = group,

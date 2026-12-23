@@ -191,6 +191,44 @@ object SherpaOnnxArchiveExtractor {
     }
 
     /**
+     * Detects raw HuggingFace `fa_IR-mana-medium.onnx` checkpoints whose missing Sherpa-ONNX
+     * metadata triggers a fatal native SIGSEGV (`fault addr 0x0`) in `libsherpa-onnx-jni.so`
+     * (`OfflineTts_newFromFile+356`).
+     */
+    fun isIncompatibleCrashingPack(files: SherpaVoiceModelFiles): Boolean {
+        val name = files.onnxFile.name.lowercase()
+        val parentName = files.onnxFile.parentFile?.name?.lowercase().orEmpty()
+        return name.contains("mana") || parentName.contains("mana")
+    }
+
+    fun nativeCrashSentinelFile(onnxFile: File): File =
+        File(onnxFile.parentFile ?: onnxFile, ".sherpa_loading_${onnxFile.name}.lock")
+
+    fun hasNativeCrashSentinel(files: SherpaVoiceModelFiles): Boolean =
+        nativeCrashSentinelFile(files.onnxFile).exists()
+
+    fun hasValidTokensFormat(tokensFile: File): Boolean {
+        if (!tokensFile.isFile || tokensFile.length() < 16L) return false
+        if (ResumableDownloadManager.looksLikeHtmlError(tokensFile)) return false
+        return runCatching {
+            var validLines = 0
+            tokensFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (raw in lines) {
+                    val line = raw.trim()
+                    if (line.isEmpty()) continue
+                    val sep = line.lastIndexOf(' ')
+                    if (sep <= 0 || sep >= line.lastIndex) continue
+                    if (line.substring(sep + 1).toIntOrNull() != null) {
+                        validLines++
+                        if (validLines >= 5) return@useLines
+                    }
+                }
+            }
+            validLines >= 5
+        }.getOrDefault(false)
+    }
+
+    /**
      * Converts normalized float32 samples (`[-1.0, 1.0]`) produced by Sherpa-ONNX `OfflineTts`
      * into 16-bit little-endian mono PCM wrapped with a standard 44-byte RIFF/WAV header.
      */

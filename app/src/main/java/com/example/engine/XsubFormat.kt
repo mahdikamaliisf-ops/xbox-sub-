@@ -12,7 +12,8 @@ data class XsubHeader(
     val language: String = "en->fa",
     val author: String = "",
     val updated: String = XsubFormatCodec.todayIsoDate(),
-    val columns: List<String> = listOf("en", "fa")
+    val columns: List<String> = listOf("en", "fa"),
+    val detectedSchemaSummaryFa: String = ""
 )
 
 data class XsubEntry(
@@ -20,7 +21,11 @@ data class XsubEntry(
     val fa: String,
     val zone: ZoneGroup = ZoneGroup.SUBTITLE,
     val speaker: String = "",
-    val note: String = ""
+    val note: String = "",
+    val startMs: Long = -1L,
+    val endMs: Long = -1L,
+    val sourceFile: String = "",
+    val entryId: String = ""
 )
 
 data class XsubDocument(
@@ -30,21 +35,27 @@ data class XsubDocument(
     val cueCount: Int get() = entries.size
     val hasSpeakerColumn: Boolean get() = entries.any { it.speaker.isNotBlank() }
     val hasNoteColumn: Boolean get() = entries.any { it.note.isNotBlank() }
+    val hasTimeColumn: Boolean get() = entries.any { it.startMs >= 0L }
+    val hasEndTimeColumn: Boolean get() = entries.any { it.endMs >= 0L }
+    val hasSourceFileColumn: Boolean get() = entries.any { it.sourceFile.isNotBlank() }
+    val hasIdColumn: Boolean get() = entries.any { it.entryId.isNotBlank() }
     val hasNonDefaultZone: Boolean get() = entries.any { it.zone != ZoneGroup.SUBTITLE }
 
     fun toSubtitleScriptCues(): List<SubtitleScriptCue> = entries.mapIndexed { idx, entry ->
         val norm = SmartBilingualMatcher.normalizeForMatching(entry.en)
         SubtitleScriptCue(
             index = idx,
-            startMs = -1L,
-            endMs = -1L,
+            startMs = entry.startMs,
+            endMs = entry.endMs,
             sourceText = entry.en.trim(),
             translatedText = entry.fa.trim(),
             groupHint = entry.zone,
             normalizedSource = norm,
             sourceTokens = SmartBilingualMatcher.tokenizeNormalized(norm),
             speaker = entry.speaker.trim(),
-            note = entry.note.trim()
+            note = entry.note.trim(),
+            sourceFile = entry.sourceFile.trim(),
+            entryId = entry.entryId.trim()
         )
     }
 
@@ -54,6 +65,16 @@ data class XsubDocument(
             val c = counts[g] ?: 0
             if (c > 0) "${g.titleFa}: $c" else null
         }.joinToString(" • ").ifBlank { "خالی" }
+    }
+
+    fun sourceFileBreakdownFa(maxFiles: Int = 3): String {
+        val files = entries.mapNotNull { it.sourceFile.takeIf(String::isNotBlank) }.distinct()
+        if (files.isEmpty()) return ""
+        return if (files.size <= maxFiles) {
+            files.joinToString("، ")
+        } else {
+            "${files.take(maxFiles).joinToString("، ")} +${files.size - maxFiles}"
+        }
     }
 }
 
@@ -67,28 +88,20 @@ data class XsubDocumentSummary(
     val updated: String,
     val cueCount: Int,
     val sectionsSummaryFa: String,
-    val fileSizeBytes: Long
+    val fileSizeBytes: Long,
+    val detectedSchemaSummaryFa: String = ""
 )
 
 /**
- * Pure UTF-8 `.xsub` (and plain `.tsv`) text codec.
+ * Pure UTF-8 `.xsub` (and smart `.tsv`/text table) codec.
  *
- * Format specification (`#XSUB v1`):
- * ```
- * #XSUB v1
- * #game_id: gta_v
- * #game_name: Grand Theft Auto V
- * #version: 1.0
- * #language: en->fa
- * #author: XboxSub
- * #updated: 2026-12-20
- * #columns: en	fa	zone	speaker	note
- * Watch your back!	حواست به پشت سرت باشه!	subtitle	Franklin	prologue
- * ```
- * - Required columns: `en` and `fa` separated by TAB (`\t`).
- * - Optional columns: `zone` (`subtitle`, `guide`, `objective`, `free`), `speaker`, `note`.
- * - Multiline subtitles use `\n` escaping inside the TSV cell.
- * - Plain headerless `.tsv` files are automatically upgraded with a generated `#XSUB v1` header.
+ * Supports:
+ * - Canonical `#XSUB v1` files with explicit `#columns:` metadata
+ * - Arbitrary real-world game tables in ANY column order, auto-detected by [XsubSmartSchemaDetector]:
+ *   - `acultau.gxt2\t036FBC93\tSo you keep saying.\tحالا هی بگو.` (`file`, `id`, `en`, `fa`)
+ *   - `00:01:23,450 --> 00:01:26,000\tHello!\tسلام!` (`time`, `en`, `fa`)
+ *   - `00:01:23,450\t00:01:26,000\tHello!\tسلام!\tguide` (`time`, `end`, `en`, `fa`, `zone`)
+ *   - `fa\ten` (reversed order), `en\tfa\tzone\tspeaker\tnote`, `;` / `|` / `,` delimited dumps
  */
 object XsubFormatCodec {
 
@@ -98,7 +111,10 @@ object XsubFormatCodec {
 
     private val NON_ID_CHARS = Regex("[^a-z0-9_]+")
     private val MULTI_UNDERSCORE = Regex("_+")
-    private val KNOWN_COLUMNS = setOf("en", "fa", "zone", "speaker", "note")
+    private val KNOWN_COLUMNS = setOf(
+        "en", "fa", "zone", "speaker", "note",
+        "time", "start", "end", "file", "id"
+    )
 
     fun todayIsoDate(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -142,8 +158,9 @@ object XsubFormatCodec {
     }
 
     /**
-     * Parses either a full `#XSUB v1` document or a plain headerless `.tsv` file.
-     * Automatically upgrades plain `.tsv` input with generated metadata headers.
+     * Parses either a canonical `#XSUB v1` document or any real-world bilingual TSV/text table.
+     * Automatically detects delimiter, header row, column roles (English, Persian, time,
+     * source file, hash ID, zone, speaker, note), and display-zone category.
      */
     fun parse(
         rawText: String,
@@ -162,7 +179,7 @@ object XsubFormatCodec {
         var author = ""
         var updated = todayIsoDate()
         var declaredColumns: List<String>? = null
-        val entries = mutableListOf<XsubEntry>()
+        val dataLines = ArrayList<String>()
 
         var headerEnded = false
         for (line in rawLines) {
@@ -187,6 +204,7 @@ object XsubFormatCodec {
                         "columns", "cols" -> {
                             val cols = value.split('\t', ',', '|', ' ')
                                 .map { it.trim().lowercase(Locale.ROOT) }
+                                .map { if (it == "start") "time" else it }
                                 .filter { it in KNOWN_COLUMNS }
                             if ("en" in cols && "fa" in cols) {
                                 declaredColumns = cols
@@ -199,52 +217,85 @@ object XsubFormatCodec {
 
             if (trimmed.startsWith("#")) continue
             headerEnded = true
+            dataLines.add(line)
+        }
 
-            val parts = line.split('\t')
+        if (dataLines.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "هیچ خط دوزبانه معتبری در فایل پیدا نشد. مطمئن شوید فایل شامل متن انگلیسی و معادل فارسی است."
+                )
+            )
+        }
+
+        val delimiter: Char
+        val colRoles: List<XsubColumnRole>
+        val startRowIdx: Int
+        val schemaSummaryFa: String
+
+        if (declaredColumns != null) {
+            delimiter = '\t'
+            colRoles = declaredColumns!!.map { idToRole(it) }
+            startRowIdx = 0
+            schemaSummaryFa = colRoles.mapIndexed { idx, r -> "${r.titleFa} (${idx + 1})" }.joinToString(" • ")
+        } else {
+            val detected = XsubSmartSchemaDetector.detectSchema(dataLines)
+            delimiter = detected.delimiter
+            colRoles = detected.columnRoles
+            startRowIdx = if (detected.hasHeaderRow) 1 else 0
+            schemaSummaryFa = detected.summaryFa()
+        }
+
+        val entries = ArrayList<XsubEntry>(dataLines.size)
+        for (rowIdx in startRowIdx until dataLines.size) {
+            val parts = XsubSmartSchemaDetector.splitLine(dataLines[rowIdx], delimiter)
             if (parts.size < 2) continue
 
-            // Skip optional plain TSV column header row (e.g. "en\tfa\tzone\tspeaker\tnote")
-            val firstLower = parts[0].trim().lowercase(Locale.ROOT)
-            val secondLower = parts[1].trim().lowercase(Locale.ROOT)
-            if (entries.isEmpty() && firstLower in setOf("en", "english", "source") &&
-                secondLower in setOf("fa", "persian", "farsi", "target", "translation")
-            ) {
-                if (declaredColumns == null) {
-                    val inferred = parts.map { it.trim().lowercase(Locale.ROOT) }
-                        .filter { it in KNOWN_COLUMNS }
-                    if ("en" in inferred && "fa" in inferred) {
-                        declaredColumns = inferred
-                    }
-                }
-                continue
-            }
-
-            val cols = declaredColumns ?: listOf("en", "fa", "zone", "speaker", "note")
             var en = ""
             var fa = ""
             var zoneRaw = ""
             var speaker = ""
             var note = ""
+            var timeRaw = ""
+            var endRaw = ""
+            var sourceFile = ""
+            var entryId = ""
 
-            cols.forEachIndexed { idx, colName ->
+            colRoles.forEachIndexed { idx, role ->
                 val cell = parts.getOrNull(idx) ?: return@forEachIndexed
-                when (colName) {
-                    "en" -> en = unescapeCell(cell).trim()
-                    "fa" -> fa = unescapeCell(cell).trim()
-                    "zone" -> zoneRaw = cell.trim()
-                    "speaker" -> speaker = unescapeCell(cell).trim()
-                    "note" -> note = unescapeCell(cell).trim()
+                when (role) {
+                    XsubColumnRole.EN -> en = unescapeCell(cell).trim()
+                    XsubColumnRole.FA -> fa = unescapeCell(cell).trim()
+                    XsubColumnRole.ZONE -> zoneRaw = cell.trim()
+                    XsubColumnRole.SPEAKER -> speaker = unescapeCell(cell).trim()
+                    XsubColumnRole.NOTE -> {
+                        val cleaned = unescapeCell(cell).trim()
+                        if (cleaned.isNotEmpty()) {
+                            note = if (note.isEmpty()) cleaned else "$note | $cleaned"
+                        }
+                    }
+                    XsubColumnRole.TIME -> timeRaw = cell.trim()
+                    XsubColumnRole.END_TIME -> endRaw = cell.trim()
+                    XsubColumnRole.SOURCE_FILE -> sourceFile = cell.trim()
+                    XsubColumnRole.HASH_ID -> entryId = cell.trim()
                 }
             }
 
             if (en.isBlank() || fa.isBlank()) continue
+            val (startMs, endMs) = XsubSmartSchemaDetector.parseTimeRangeMs(timeRaw, endRaw)
+            val resolvedZone = XsubSmartSchemaDetector.inferZoneGroup(zoneRaw, sourceFile, en)
+
             entries.add(
                 XsubEntry(
                     en = en,
                     fa = fa,
-                    zone = parseZoneGroup(zoneRaw),
+                    zone = resolvedZone,
                     speaker = speaker,
-                    note = note
+                    note = note,
+                    startMs = startMs,
+                    endMs = endMs,
+                    sourceFile = sourceFile,
+                    entryId = entryId
                 )
             )
         }
@@ -252,7 +303,7 @@ object XsubFormatCodec {
         if (entries.isEmpty()) {
             return Result.failure(
                 IllegalArgumentException(
-                    "هیچ خط دوزبانه معتبری (انگلیسی<TAB>فارسی) در فایل پیدا نشد. مطمئن شوید ستون‌ها با Tab از هم جدا شده‌اند."
+                    "هیچ خط دوزبانه معتبری (انگلیسی و فارسی) در فایل پیدا نشد. ساختار ستون‌ها را بررسی کنید."
                 )
             )
         }
@@ -267,6 +318,10 @@ object XsubFormatCodec {
             if (entries.any { it.zone != ZoneGroup.SUBTITLE }) add("zone")
             if (entries.any { it.speaker.isNotBlank() }) add("speaker")
             if (entries.any { it.note.isNotBlank() }) add("note")
+            if (entries.any { it.startMs >= 0L }) add("time")
+            if (entries.any { it.endMs >= 0L }) add("end")
+            if (entries.any { it.sourceFile.isNotBlank() }) add("file")
+            if (entries.any { it.entryId.isNotBlank() }) add("id")
         }
 
         return Result.success(
@@ -278,7 +333,8 @@ object XsubFormatCodec {
                     language = language.ifBlank { "en->fa" },
                     author = author,
                     updated = updated.ifBlank { todayIsoDate() },
-                    columns = declaredColumns ?: activeCols
+                    columns = declaredColumns ?: activeCols,
+                    detectedSchemaSummaryFa = schemaSummaryFa
                 ),
                 entries = entries
             )
@@ -286,7 +342,7 @@ object XsubFormatCodec {
     }
 
     /**
-     * Parses only header metadata from the top of a `.xsub` file for fast library listing.
+     * Parses header metadata and cue/zone breakdown for fast library listing.
      */
     fun parseSummary(fileName: String, fileSizeBytes: Long, rawText: String): XsubDocumentSummary {
         val cleanText = rawText.removePrefix("\uFEFF")
@@ -301,11 +357,13 @@ object XsubFormatCodec {
         var declaredColumns: List<String>? = null
         val zoneCounts = mutableMapOf<ZoneGroup, Int>()
         var cueCount = 0
+        val sampleLines = ArrayList<String>(40)
 
+        var headerEnded = false
         for (line in cleanText.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
-            if (trimmed.startsWith("#")) {
+            if (!headerEnded && trimmed.startsWith("#")) {
                 if (trimmed.startsWith("#XSUB", ignoreCase = true)) continue
                 val colonIdx = trimmed.indexOf(':')
                 if (colonIdx > 1) {
@@ -321,6 +379,7 @@ object XsubFormatCodec {
                         "columns", "cols" -> {
                             val cols = value.split('\t', ',', '|', ' ')
                                 .map { it.trim().lowercase(Locale.ROOT) }
+                                .map { if (it == "start") "time" else it }
                                 .filter { it in KNOWN_COLUMNS }
                             if ("en" in cols && "fa" in cols) declaredColumns = cols
                         }
@@ -328,14 +387,41 @@ object XsubFormatCodec {
                 }
                 continue
             }
-            val tabIdx = line.indexOf('\t')
-            if (tabIdx <= 0) continue
-            val parts = line.split('\t')
-            if (parts.size < 2 || parts[0].isBlank() || parts[1].isBlank()) continue
-            val zoneColIdx = (declaredColumns ?: listOf("en", "fa", "zone", "speaker", "note")).indexOf("zone")
-            val zone = if (zoneColIdx >= 0 && zoneColIdx < parts.size) {
-                parseZoneGroup(parts[zoneColIdx])
-            } else ZoneGroup.SUBTITLE
+            if (trimmed.startsWith("#")) continue
+            headerEnded = true
+            if (sampleLines.size < 40) sampleLines.add(line)
+        }
+
+        val detected = if (declaredColumns == null && sampleLines.isNotEmpty()) {
+            XsubSmartSchemaDetector.detectSchema(sampleLines)
+        } else {
+            null
+        }
+        val delim = detected?.delimiter ?: '\t'
+        val roles = declaredColumns?.map { idToRole(it) } ?: detected?.columnRoles ?: listOf(XsubColumnRole.EN, XsubColumnRole.FA)
+        val zoneIdx = roles.indexOf(XsubColumnRole.ZONE)
+        val fileIdx = roles.indexOf(XsubColumnRole.SOURCE_FILE)
+        val enIdx = roles.indexOf(XsubColumnRole.EN)
+        val faIdx = roles.indexOf(XsubColumnRole.FA)
+        val skipHeaderRow = detected?.hasHeaderRow == true
+
+        var seenFirstData = false
+        for (line in cleanText.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (skipHeaderRow && !seenFirstData) {
+                seenFirstData = true
+                continue
+            }
+            seenFirstData = true
+            val parts = XsubSmartSchemaDetector.splitLine(line, delim)
+            if (parts.size < 2) continue
+            val enVal = parts.getOrNull(enIdx)?.trim().orEmpty()
+            val faVal = parts.getOrNull(faIdx)?.trim().orEmpty()
+            if (enVal.isBlank() || faVal.isBlank()) continue
+            val zoneRaw = if (zoneIdx >= 0) parts.getOrNull(zoneIdx).orEmpty() else ""
+            val fileRaw = if (fileIdx >= 0) parts.getOrNull(fileIdx).orEmpty() else ""
+            val zone = XsubSmartSchemaDetector.inferZoneGroup(zoneRaw, fileRaw, enVal)
             zoneCounts[zone] = (zoneCounts[zone] ?: 0) + 1
             cueCount++
         }
@@ -346,6 +432,8 @@ object XsubFormatCodec {
             val c = zoneCounts[g] ?: 0
             if (c > 0) "${g.titleFa}: $c" else null
         }.joinToString(" • ").ifBlank { "خالی" }
+        val schemaSummary = detected?.summaryFa()
+            ?: roles.mapIndexed { idx, r -> "${r.titleFa} (${idx + 1})" }.joinToString(" • ")
 
         return XsubDocumentSummary(
             gameId = resolvedId,
@@ -357,17 +445,23 @@ object XsubFormatCodec {
             updated = updated,
             cueCount = cueCount,
             sectionsSummaryFa = sections,
-            fileSizeBytes = fileSizeBytes
+            fileSizeBytes = fileSizeBytes,
+            detectedSchemaSummaryFa = schemaSummary
         )
     }
 
     /**
-     * Serializes a document into canonical `#XSUB v1` UTF-8 text format.
+     * Serializes a document into canonical `#XSUB v1` UTF-8 text format, preserving optional
+     * metadata columns (`zone`, `speaker`, `note`, `time`, `end`, `file`, `id`).
      */
     fun serialize(doc: XsubDocument): String {
         val includeZone = doc.hasNonDefaultZone || "zone" in doc.header.columns
         val includeSpeaker = doc.hasSpeakerColumn || "speaker" in doc.header.columns
         val includeNote = doc.hasNoteColumn || "note" in doc.header.columns
+        val includeTime = doc.hasTimeColumn || "time" in doc.header.columns
+        val includeEnd = doc.hasEndTimeColumn || "end" in doc.header.columns
+        val includeFile = doc.hasSourceFileColumn || "file" in doc.header.columns
+        val includeId = doc.hasIdColumn || "id" in doc.header.columns
 
         val cols = buildList {
             add("en")
@@ -375,6 +469,10 @@ object XsubFormatCodec {
             if (includeZone) add("zone")
             if (includeSpeaker) add("speaker")
             if (includeNote) add("note")
+            if (includeTime) add("time")
+            if (includeEnd) add("end")
+            if (includeFile) add("file")
+            if (includeId) add("id")
         }
 
         return buildString {
@@ -393,15 +491,13 @@ object XsubFormatCodec {
                 append(escapeCell(entry.en.trim()))
                 append('\t')
                 append(escapeCell(entry.fa.trim()))
-                if (includeZone) {
-                    append('\t').append(entry.zone.id)
-                }
-                if (includeSpeaker) {
-                    append('\t').append(escapeCell(entry.speaker.trim()))
-                }
-                if (includeNote) {
-                    append('\t').append(escapeCell(entry.note.trim()))
-                }
+                if (includeZone) append('\t').append(entry.zone.id)
+                if (includeSpeaker) append('\t').append(escapeCell(entry.speaker.trim()))
+                if (includeNote) append('\t').append(escapeCell(entry.note.trim()))
+                if (includeTime) append('\t').append(XsubSmartSchemaDetector.formatTimeMs(entry.startMs))
+                if (includeEnd) append('\t').append(XsubSmartSchemaDetector.formatTimeMs(entry.endMs))
+                if (includeFile) append('\t').append(escapeCell(entry.sourceFile.trim()))
+                if (includeId) append('\t').append(escapeCell(entry.entryId.trim()))
                 append('\n')
             }
         }
@@ -414,6 +510,10 @@ object XsubFormatCodec {
         val includeZone = doc.hasNonDefaultZone
         val includeSpeaker = doc.hasSpeakerColumn
         val includeNote = doc.hasNoteColumn
+        val includeTime = doc.hasTimeColumn
+        val includeEnd = doc.hasEndTimeColumn
+        val includeFile = doc.hasSourceFileColumn
+        val includeId = doc.hasIdColumn
 
         val cols = buildList {
             add("en")
@@ -421,6 +521,10 @@ object XsubFormatCodec {
             if (includeZone) add("zone")
             if (includeSpeaker) add("speaker")
             if (includeNote) add("note")
+            if (includeTime) add("time")
+            if (includeEnd) add("end")
+            if (includeFile) add("file")
+            if (includeId) add("id")
         }
 
         return buildString {
@@ -433,17 +537,29 @@ object XsubFormatCodec {
                 if (includeZone) append('\t').append(entry.zone.id)
                 if (includeSpeaker) append('\t').append(escapeCell(entry.speaker.trim()))
                 if (includeNote) append('\t').append(escapeCell(entry.note.trim()))
+                if (includeTime) append('\t').append(XsubSmartSchemaDetector.formatTimeMs(entry.startMs))
+                if (includeEnd) append('\t').append(XsubSmartSchemaDetector.formatTimeMs(entry.endMs))
+                if (includeFile) append('\t').append(escapeCell(entry.sourceFile.trim()))
+                if (includeId) append('\t').append(escapeCell(entry.entryId.trim()))
                 append('\n')
             }
         }
     }
 
-    fun parseZoneGroup(raw: String): ZoneGroup = when (raw.trim().lowercase(Locale.ROOT)) {
-        "guide", "tutorial", "tut", "hint", "راهنما" -> ZoneGroup.GUIDE
-        "objective", "obj", "mission", "phone", "sms", "email", "note_box", "هدف" -> ZoneGroup.OBJECTIVE
-        "free", "menu", "ui", "choice", "sign", "آزاد" -> ZoneGroup.FREE
-        else -> ZoneGroup.SUBTITLE
+    private fun idToRole(id: String): XsubColumnRole = when (id.lowercase(Locale.ROOT)) {
+        "en" -> XsubColumnRole.EN
+        "fa" -> XsubColumnRole.FA
+        "zone" -> XsubColumnRole.ZONE
+        "speaker" -> XsubColumnRole.SPEAKER
+        "time", "start" -> XsubColumnRole.TIME
+        "end" -> XsubColumnRole.END_TIME
+        "file" -> XsubColumnRole.SOURCE_FILE
+        "id" -> XsubColumnRole.HASH_ID
+        else -> XsubColumnRole.NOTE
     }
+
+    fun parseZoneGroup(raw: String): ZoneGroup =
+        XsubSmartSchemaDetector.inferZoneGroup(zoneRaw = raw, sourceFile = "", enText = "")
 
     fun escapeCell(value: String): String = value
         .replace("\\", "\\\\")

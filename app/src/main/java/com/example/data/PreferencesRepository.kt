@@ -89,7 +89,7 @@ class PreferencesRepository(private val context: Context) {
             isGamingGlossaryEnabled = prefs[Keys.GAMING_GLOSSARY_ENABLED] ?: true,
             preserveCharacterAndLocationNames = prefs[Keys.PRESERVE_NAMES] ?: true,
             ocrEnabled = prefs[Keys.OCR_ENABLED] ?: true,
-            ocrScanIntervalMs = prefs[Keys.OCR_SCAN_INTERVAL_MS] ?: 55L,
+            ocrScanIntervalMs = prefs[Keys.OCR_SCAN_INTERVAL_MS] ?: 50L,
             whiteSubtitleBoostEnabled = prefs[Keys.WHITE_SUBTITLE_BOOST] ?: true,
             translationDelayMs = prefs[Keys.TRANSLATION_DELAY_MS] ?: 0L,
             transientHoldDurationMs = prefs[Keys.TRANSIENT_HOLD_MS] ?: 2600L,

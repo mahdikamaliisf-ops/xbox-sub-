@@ -793,6 +793,113 @@ class OcrAndStabilityTest {
         assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the wareh0use tonite.", 1500L, false, nowMs = 1500L))
         assertNull(coordinator.evaluateZoneObservation(zone, "Meet me behind the wareh0use tonite.", 1500L, false, nowMs = 1650L))
     }
-}
 
+    @Test
+    fun `gta v bright sky borderless white subtitle is isolated and rapid distinct lines are not suppressed`() {
+        // 1. Synthetic bright daylight sky (218, 224, 232) with pure borderless white glyphs (254, 254, 254)
+        val width = 240
+        val height = 64
+        val skyColor = android.graphics.Color.rgb(218, 224, 232)
+        val whiteText = android.graphics.Color.rgb(254, 254, 254)
+
+        val frameA = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        frameA.eraseColor(skyColor)
+        val frameB = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        frameB.eraseColor(skyColor)
+
+        // Draw crisp thin white stroke bars mimicking borderless GTA V subtitles
+        for (glyphIdx in 0 until 8) {
+            val baseX = 24 + glyphIdx * 22
+            for (y in 20..44) {
+                for (dx in 0..2) {
+                    frameA.setPixel(baseX + dx, y, whiteText)
+                }
+            }
+            for (x in baseX..(baseX + 10)) {
+                frameA.setPixel(x, 20, whiteText)
+                frameA.setPixel(x, 32, whiteText)
+            }
+        }
+        // Slightly shifted text block on frameB simulating a rapid dialogue cut
+        for (glyphIdx in 0 until 8) {
+            val baseX = 32 + glyphIdx * 22
+            for (y in 20..44) {
+                for (dx in 0..2) {
+                    frameB.setPixel(baseX + dx, y, whiteText)
+                }
+            }
+        }
+
+        val signal = OcrTextPipeline.analyzeZoneTextSignal(frameA)
+        assertTrue("Bright daylight white glyphs should trigger hasBrightGlyphs", signal.hasBrightGlyphs)
+
+        val enhancedWhite = OcrTextPipeline.buildWhiteSubtitleEnhancedBitmap(frameA)
+        assertNotNull("buildWhiteSubtitleEnhancedBitmap should isolate borderless white text on bright sky", enhancedWhite)
+        enhancedWhite?.recycle()
+
+        val enhancedBusy = OcrTextPipeline.buildBusySceneStrokeBitmap(frameA)
+        assertNotNull("buildBusySceneStrokeBitmap should isolate bright white strokes on daylight background", enhancedBusy)
+        enhancedBusy?.recycle()
+
+        val fpA = OcrTextPipeline.computeZoneVisualFingerprint(frameA)
+        val fpB = OcrTextPipeline.computeZoneVisualFingerprint(frameB)
+        assertTrue("24x10 fingerprint must distinguish subtle subtitle shifts", fpA != fpB)
+
+        frameA.recycle()
+        frameB.recycle()
+
+        // 2. Distinct rapid GTA V lines sharing common words must NOT be swallowed as jitter
+        val coordinator = TextStabilityCoordinator()
+        val zone = ZoneConfig.defaults().first { it.group == ZoneGroup.SUBTITLE }
+        assertNull(coordinator.evaluateZoneObservation(zone, "Come on, get in the car!", 1500L, false, nowMs = 1000L))
+        val first = coordinator.evaluateZoneObservation(zone, "Come on, get in the car!", 1500L, false, nowMs = 1080L)
+        assertNotNull("First line should promote promptly", first)
+
+        assertNull(coordinator.evaluateZoneObservation(zone, "Get in the car right now!", 1500L, false, nowMs = 1200L))
+        val second = coordinator.evaluateZoneObservation(zone, "Get in the car right now!", 1500L, false, nowMs = 1280L)
+        assertNotNull("Distinct rapid follow-up line must not be suppressed as jitter", second)
+        assertEquals("Get in the car right now!", second!!.normalizedText)
+    }
+
+    @Test
+    fun `stuck frame slot automatically recovers after watchdog timeout and ignores stale release tokens`() {
+        val coordinator = TextStabilityCoordinator()
+        val firstToken = coordinator.tryAcquireFrameSlotToken(nowMs = 1_000L)
+        assertTrue(firstToken > 0L)
+        assertTrue(coordinator.isFrameSlotBusy(nowMs = 1_500L))
+        assertEquals(0L, coordinator.tryAcquireFrameSlotToken(nowMs = 2_000L))
+
+        // Past STUCK_FRAME_SLOT_TIMEOUT_MS (5000ms), busy reports false and a new frame reclaims the slot
+        assertFalse(coordinator.isFrameSlotBusy(nowMs = 6_500L))
+        val reclaimedToken = coordinator.tryAcquireFrameSlotToken(nowMs = 6_500L)
+        assertTrue(reclaimedToken > firstToken)
+        assertTrue(coordinator.isFrameSlotBusy(nowMs = 6_600L))
+
+        // Late release from the stalled first frame must NOT unlock the newly reclaimed slot
+        coordinator.releaseFrameSlot(firstToken)
+        assertTrue(coordinator.isFrameSlotBusy(nowMs = 6_700L))
+
+        // Release from the current owner unlocks normally
+        coordinator.releaseFrameSlot(reclaimedToken)
+        assertFalse(coordinator.isFrameSlotBusy(nowMs = 6_700L))
+    }
+
+    @Test
+    fun `persian gamer quality guards reject clock speaker tags, keep contextual wasted phrasing, and transliterate controller triggers`() {
+        assertNull(com.example.engine.SpeakerColorFormatter.parseSpeakerLine("12:30 حرکت کنید"))
+        assertNull(com.example.engine.SpeakerColorFormatter.parseSpeakerLine("۱۲:۴۵ آماده باشید"))
+        assertNotNull(com.example.engine.SpeakerColorFormatter.parseSpeakerLine("مایکل: سوار شو!"))
+
+        val polishedSentence = com.example.engine.TranslationEngineManager.polishPersianGamingTranslation("وقت ما هدر رفته است!")
+        assertFalse("Contextual phrase must not become 'کشته شدی': $polishedSentence", polishedSentence.contains("کشته شدی"))
+        assertEquals("کشته شدی", com.example.engine.TranslationEngineManager.polishPersianGamingTranslation("هدر رفته"))
+
+        val buttonText = com.example.engine.TranslationEngineManager.postProcessTranslatedSubtitle(
+            "برای شلیک R2 و برای سنگر گرفتن RB را نگه دارید",
+            "Persian"
+        )
+        assertTrue("Expected آر۲ in '$buttonText'", buttonText.contains("آر۲"))
+        assertTrue("Expected آربی in '$buttonText'", buttonText.contains("آربی"))
+    }
+}
 

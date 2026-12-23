@@ -4,6 +4,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import kotlin.math.ceil
 
@@ -29,6 +30,16 @@ object TvAutoFitLayout {
         override fun initialValue(): TextPaint = TextPaint().apply {
             isAntiAlias = true
         }
+    }
+
+    fun containsRtlScript(text: CharSequence): Boolean {
+        for (i in 0 until text.length) {
+            val c = text[i]
+            if (c in '\u0600'..'\u06FF' || c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF') {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -79,10 +90,13 @@ object TvAutoFitLayout {
             this.typeface = typeface
         }
 
+        val isRtl = containsRtlScript(text)
+
         fun buildLayout(pxSize: Float, innerW: Int, lineSpacingMul: Float): StaticLayout {
             paint.textSize = pxSize
             val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, innerW.coerceAtLeast(1))
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setTextDirection(if (isRtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
                 .setIncludePad(false)
                 .setLineSpacing(0f, lineSpacingMul)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

@@ -562,7 +562,7 @@ class PersianTtsManager(
     }
 
     fun warmUp(gender: VoiceGender, mode: TtsEngineMode = TtsEngineMode.OFFLINE_LOCAL) {
-        localBackend.warmUp()
+        localBackend.warmUp(gender)
         if (mode == TtsEngineMode.STORY_VOICE_AI) {
             playbackScope.launch(Dispatchers.IO) {
                 synthesizer.warmUp(gender)
@@ -583,6 +583,28 @@ class PersianTtsManager(
         val resolvedFiles = SherpaOnnxArchiveExtractor.resolveModelFiles(dir)
 
         val state = when {
+            resolvedFiles != null && (
+                SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(resolvedFiles) ||
+                    SherpaOnnxArchiveExtractor.hasNativeCrashSentinel(resolvedFiles)
+                ) -> {
+                val removedBytes = resolvedFiles.onnxFile.length()
+                val removedConfigBytes = resolvedFiles.tokensFile.length()
+                val reasonMsg = if (SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(resolvedFiles)) {
+                    "فایل قبلی صدای زن (mana) ناسازگار بود و برای جلوگیری از کرش برنامه به‌صورت خودکار حذف شد؛ در صورت نیاز، بسته صدا را دوباره دانلود کنید."
+                } else {
+                    "بارگذاری قبلی این بسته صدا باعث کرش بومی شد و برای جلوگیری از تکرار کرش حذف گردید؛ لطفاً دوباره دانلود کنید."
+                }
+                localBackend.invalidateVoice(gender)
+                runCatching { dir.deleteRecursively() }
+                VoicePackState(
+                    gender = gender,
+                    status = VoicePackStatus.CORRUPT,
+                    modelBytes = removedBytes,
+                    configBytes = removedConfigBytes,
+                    messageFa = reasonMsg
+                )
+            }
+
             resolvedFiles != null && SherpaOnnxArchiveExtractor.isDeprecatedNonIranianPack(resolvedFiles) -> {
                 VoicePackState(
                     gender = gender,
@@ -700,24 +722,9 @@ class PersianTtsManager(
             }
             if (extractRes.isSuccess) {
                 runCatching { archive.delete() }
-                if (gender == VoiceGender.FEMALE) {
-                    updateFlow(
-                        DownloadProgressState(
-                            id = "tts_female",
-                            status = DownloadStatus.DOWNLOADING,
-                            downloadedBytes = 0L,
-                            totalBytes = 0L,
-                            progressPercent = 99
-                        ),
-                        "در حال بررسی ارتقا به صدای واقعی زن ایرانی (Mana-Persian-Piper)..."
-                    )
-                    withContext(Dispatchers.IO) {
-                        tryUpgradeToNativeFemaleManaModel(genderDir(gender))
-                    }
-                }
                 localBackend.invalidateVoice(gender)
                 val readyState = refreshPackState(gender)
-                localBackend.warmUp()
+                localBackend.warmUp(gender)
                 return Result.success(readyState)
             } else {
                 runCatching { archive.delete() }
@@ -732,76 +739,6 @@ class PersianTtsManager(
         )
         if (gender == VoiceGender.MALE) _malePackState.value = refreshed else _femalePackState.value = refreshed
         return Result.failure(lastFailure)
-    }
-
-    private suspend fun tryUpgradeToNativeFemaleManaModel(femaleDir: File): Boolean {
-        val currentFiles = SherpaOnnxArchiveExtractor.resolveModelFiles(femaleDir) ?: return false
-        if (SherpaOnnxOfflineTtsBackend.isNativeFemaleCheckpoint(currentFiles)) return true
-        val modelRoot = currentFiles.onnxFile.parentFile ?: return false
-        val tempOnnx = File(modelRoot, "fa_IR-mana-medium.onnx.tmp")
-        val tempJson = File(modelRoot, "fa_IR-mana-medium.onnx.json.tmp")
-        return try {
-            val jsonRes = downloader.downloadWithResume(
-                id = "tts_female_mana_json",
-                url = MANA_FEMALE_JSON_URL,
-                targetFile = tempJson,
-                minExpectedBytes = 256L,
-                onProgress = { _ -> }
-            )
-            if (jsonRes.isFailure || ResumableDownloadManager.looksLikeHtmlError(tempJson)) {
-                return false
-            }
-            val generatedTokens = buildTokensTxtFromPiperJson(tempJson.readText(Charsets.UTF_8))
-                ?: return false
-
-            val onnxRes = downloader.downloadWithResume(
-                id = "tts_female_mana_onnx",
-                url = MANA_FEMALE_ONNX_URL,
-                targetFile = tempOnnx,
-                minExpectedBytes = 5L * 1024L * 1024L,
-                onProgress = { _ -> }
-            )
-            if (onnxRes.isFailure || ResumableDownloadManager.looksLikeHtmlError(tempOnnx)) {
-                return false
-            }
-
-            // Atomically replace the fallback male checkpoint inside fa_female/ with genuine Iranian female Mana ONNX
-            val finalOnnx = File(modelRoot, "fa_IR-mana-medium.onnx")
-            val finalTokens = File(modelRoot, "tokens.txt")
-            if (currentFiles.onnxFile.canonicalPath != finalOnnx.canonicalPath) {
-                runCatching { currentFiles.onnxFile.delete() }
-            }
-            if (finalOnnx.exists()) finalOnnx.delete()
-            if (!tempOnnx.renameTo(finalOnnx)) {
-                tempOnnx.copyTo(finalOnnx, overwrite = true)
-            }
-            finalTokens.writeText(generatedTokens, Charsets.UTF_8)
-            true
-        } catch (_: Throwable) {
-            false
-        } finally {
-            runCatching { tempOnnx.delete() }
-            runCatching { tempJson.delete() }
-        }
-    }
-
-    private fun buildTokensTxtFromPiperJson(rawJson: String): String? {
-        return runCatching {
-            val root = org.json.JSONObject(rawJson)
-            val map = root.optJSONObject("phoneme_id_map") ?: return null
-            val entries = mutableListOf<Pair<String, Int>>()
-            val keys = map.keys()
-            while (keys.hasNext()) {
-                val symbol = keys.next()
-                val arr = map.optJSONArray(symbol) ?: continue
-                if (arr.length() > 0) {
-                    entries.add(symbol to arr.optInt(0, -1))
-                }
-            }
-            val valid = entries.filter { it.second >= 0 }.sortedBy { it.second }
-            if (valid.size < 20) return null
-            valid.joinToString("\n") { (sym, id) -> "$sym $id" }
-        }.getOrNull()
     }
 
     fun deleteVoicePack(gender: VoiceGender) {
@@ -1707,10 +1644,6 @@ class PersianTtsManager(
         private const val SHORT_CALLOUT_DEDUP_WINDOW_MS = 20_000L
         private const val OFFLINE_FALLBACK_CLOUD_TIMEOUT_MS = 7_000L
         private const val FIRST_CHUNK_TIMEOUT_MS = 24_000L
-        private const val MANA_FEMALE_ONNX_URL =
-            "https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/main/fa_IR-mana-medium.onnx"
-        private const val MANA_FEMALE_JSON_URL =
-            "https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/main/fa_IR-mana-medium.onnx.json"
 
         fun sanitizePersianForSpeech(input: String): String =
             TtsTextCleanup.sanitizeForSpeech(input, persianOnly = true)

@@ -21,7 +21,9 @@ data class SubtitleScriptCue(
     val normalizedSource: String = "",
     val sourceTokens: Set<String> = emptySet(),
     val speaker: String = "",
-    val note: String = ""
+    val note: String = "",
+    val sourceFile: String = "",
+    val entryId: String = ""
 ) {
     /**
      * Formatted Persian display line: prefixes `speaker: ` when a speaker column exists and
@@ -40,7 +42,11 @@ data class SubtitleScriptCue(
         fa = translatedText.trim(),
         zone = groupHint,
         speaker = speaker.trim(),
-        note = note.trim()
+        note = note.trim(),
+        startMs = startMs,
+        endMs = endMs,
+        sourceFile = sourceFile.trim(),
+        entryId = entryId.trim()
     )
 }
 

@@ -55,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class OverlayXsubItem(
@@ -102,7 +103,7 @@ object OverlayBridge {
     }
 
     fun updatePayload(transform: (OverlayUiPayload) -> OverlayUiPayload) {
-        _payload.value = transform(_payload.value)
+        _payload.update(transform)
     }
 }
 
@@ -132,6 +133,8 @@ class FloatingOverlayService : Service() {
     private var lastRenderedZonesSignature: String = ""
     private var lastKnownScreenW = 0
     private var lastKnownScreenH = 0
+    private val cachedTypefaces = mutableMapOf<AppFontChoice, Typeface>()
+    private var lastAppliedPhoneSubLayoutSig = ""
 
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var phoneSubParams: WindowManager.LayoutParams? = null
@@ -176,10 +179,17 @@ class FloatingOverlayService : Service() {
 
         ensureNotificationChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "OverlayStartForeground", t)
+            OverlayBridge.setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         com.example.engine.XboxSubRuntimeHost.get(applicationContext)
@@ -482,8 +492,16 @@ class FloatingOverlayService : Service() {
         bubbleParams = params
         bubbleView = container
         bubbleStatusDot = statusDot
-        wm.addView(container, params)
-        scheduleAutoEdgeTuck(sizePx, edgeMarginPx)
+        try {
+            wm.addView(container, params)
+            scheduleAutoEdgeTuck(sizePx, edgeMarginPx)
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "OverlayAddBubble", t)
+            bubbleView = null
+            bubbleStatusDot = null
+            OverlayBridge.setRunning(false)
+            stopSelf()
+        }
     }
 
     private fun updateBubbleStatusIndicator(data: OverlayUiPayload) {
@@ -638,8 +656,15 @@ class FloatingOverlayService : Service() {
         quickPanelScrollView = scrollContainer
         quickPanelContent = content
         quickPanelParams = params
-        wm.addView(scrollContainer, params)
-        refreshQuickPanel(data)
+        try {
+            wm.addView(scrollContainer, params)
+            refreshQuickPanel(data)
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "OverlayAddPanel", t)
+            quickPanelScrollView = null
+            quickPanelContent = null
+            isPanelOpen = false
+        }
     }
 
     private fun refreshQuickPanel(data: OverlayUiPayload) {
@@ -1024,6 +1049,7 @@ class FloatingOverlayService : Service() {
 
         val textView = TextView(this).apply {
             gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_ANY_RTL
             setTextColor(Color.parseColor("#FFD600"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             visibility = View.GONE
@@ -1094,7 +1120,13 @@ class FloatingOverlayService : Service() {
         phoneSubText = textView
         phoneSubView = frame
         phoneSubParams = params
-        wm.addView(frame, params)
+        try {
+            wm.addView(frame, params)
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "OverlayAddSubBox", t)
+            phoneSubText = null
+            phoneSubView = null
+        }
     }
 
     private fun renderPhoneSubtitleBox(data: OverlayUiPayload) {
@@ -1123,7 +1155,8 @@ class FloatingOverlayService : Service() {
         val rgbBg = (s.phoneBoxBgColorHex.toInt() and 0x00FFFFFF) or (alphaByte shl 24)
 
         val bgTag = "$rgbBg:${s.phoneBoxFont.id}:${s.phoneBoxFontSizeSp}:${s.phoneBoxTextColorHex}"
-        if (frame.tag != bgTag) {
+        val styleChanged = frame.tag != bgTag
+        if (styleChanged) {
             frame.tag = bgTag
             frame.background = GradientDrawable().apply {
                 setColor(rgbBg)
@@ -1135,7 +1168,12 @@ class FloatingOverlayService : Service() {
             tv.typeface = resolveTypeface(s.phoneBoxFont)
         }
         val formatted = SpeakerColorFormatter.formatSpannable(combined, s.phoneBoxTextColorHex.toInt())
-        if (tv.text?.toString() != formatted.toString()) {
+        if (styleChanged || tv.text?.toString() != formatted.toString()) {
+            val isRtl = formatted.any { ch ->
+                ch in '\u0600'..'\u06FF' || ch in '\uFB50'..'\uFDFF' || ch in '\uFE70'..'\uFEFF'
+            }
+            tv.textDirection = if (isRtl) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
+            tv.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             tv.text = formatted
         }
         tv.visibility = View.VISIBLE
@@ -1182,9 +1220,13 @@ class FloatingOverlayService : Service() {
                 }
                 params.y = desiredY
             }
-            try {
-                wm.updateViewLayout(frame, params)
-            } catch (_: Exception) {
+            val layoutSig = "${params.x}:${params.y}:${params.width}:$screenW:$screenH"
+            if (layoutSig != lastAppliedPhoneSubLayoutSig) {
+                lastAppliedPhoneSubLayoutSig = layoutSig
+                try {
+                    wm.updateViewLayout(frame, params)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -1267,7 +1309,7 @@ class FloatingOverlayService : Service() {
                     ).apply { gravity = Gravity.TOP or Gravity.START }
                 )
 
-                val resizeHandleSize = (32 * dp).toInt()
+                val resizeHandleSize = (42 * dp).toInt()
                 val resizeHandle = TextView(this).apply {
                     text = "↘"
                     gravity = Gravity.CENTER
@@ -1357,7 +1399,8 @@ class FloatingOverlayService : Service() {
             try {
                 wm.addView(border, params)
                 zoneBoundaryViews[zone.id] = border
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                com.example.engine.CrashLogManager.recordNonFatal(this, "OverlayAddZone", t)
             }
         }
     }
@@ -1387,12 +1430,15 @@ class FloatingOverlayService : Service() {
     }
 
     private fun resolveTypeface(choice: AppFontChoice): Typeface {
-        return when (choice) {
-            AppFontChoice.VAZIRMATN -> ResourcesCompat.getFont(this, R.font.vazirmatn) ?: Typeface.DEFAULT
-            AppFontChoice.SPACE_GROTESK -> ResourcesCompat.getFont(this, R.font.space_grotesk) ?: Typeface.DEFAULT
-            AppFontChoice.JETBRAINS_MONO -> ResourcesCompat.getFont(this, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
+        cachedTypefaces[choice]?.let { return it }
+        val resolved = when (choice) {
+            AppFontChoice.VAZIRMATN -> runCatching { ResourcesCompat.getFont(this, R.font.vazirmatn) }.getOrNull() ?: Typeface.DEFAULT
+            AppFontChoice.SPACE_GROTESK -> runCatching { ResourcesCompat.getFont(this, R.font.space_grotesk) }.getOrNull() ?: Typeface.DEFAULT
+            AppFontChoice.JETBRAINS_MONO -> runCatching { ResourcesCompat.getFont(this, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE
             AppFontChoice.SYSTEM -> Typeface.DEFAULT
         }
+        cachedTypefaces[choice] = resolved
+        return resolved
     }
 
     private fun safeTopMarginPx(screenW: Int, screenH: Int): Int {

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Warning
@@ -199,6 +201,103 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = palette.textPrimary
                     )
+                }
+
+                // 0. On-Device Crash Report Card (always visible at the very top of Settings)
+                var crashLogText by remember {
+                    mutableStateOf(com.example.engine.CrashLogManager.readCrashLog(context))
+                }
+                var crashCopied by remember { mutableStateOf(false) }
+                SettingsSectionCard(
+                    title = "گزارش آخرین خطا / کرش گوشی",
+                    subtitle = if (crashLogText.isNotBlank()) {
+                        "این گزارش را کپی یا ارسال کنید تا دلیل دقیق کرش بررسی و برطرف شود"
+                    } else {
+                        "آماده ثبت خودکار هر خطای برنامه روی این گوشی"
+                    }
+                ) {
+                    if (crashLogText.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = crashLogText.lineSequence().take(12).joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.35f))
+                                    .padding(10.dp)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("XboxSub Crash Log", crashLogText))
+                                        crashCopied = true
+                                    },
+                                    modifier = Modifier.testTag("copy_crash_log_button")
+                                ) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = "کپی گزارش", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (crashCopied) "کپی شد" else "کپی گزارش")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "XboxSub Crash Log")
+                                                putExtra(Intent.EXTRA_TEXT, crashLogText)
+                                            }
+                                            context.startActivity(Intent.createChooser(share, "ارسال گزارش کرش"))
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("share_crash_log_button")
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = "ارسال گزارش", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("اشتراک‌گذاری")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        com.example.engine.CrashLogManager.clearCrashLog(context)
+                                        crashLogText = ""
+                                        crashCopied = false
+                                    },
+                                    modifier = Modifier.testTag("clear_crash_log_button")
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "پاک‌کردن گزارش", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("پاک‌کردن")
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "فعلاً کرشی در این نسخه ثبت نشده است.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    crashLogText = com.example.engine.CrashLogManager.readCrashLog(context)
+                                    crashCopied = false
+                                },
+                                modifier = Modifier.testTag("refresh_crash_log_button")
+                            ) {
+                                Text("بررسی مجدد")
+                            }
+                        }
+                    }
                 }
 
                 // 1. Themes & Navigation Behavior

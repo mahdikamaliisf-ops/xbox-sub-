@@ -41,7 +41,7 @@ object ScreenCaptureBridge {
     var onFrameCaptured: ((Bitmap) -> Unit)? = null
     var isFramePipelineBusy: (() -> Boolean)? = null
     var onDisplayGeometryChanged: (() -> Unit)? = null
-    var minIntervalMs: Long = 70L
+    var minIntervalMs: Long = 50L
 
     fun updateCapturing(active: Boolean, error: String? = null) {
         _isCapturing.value = active
@@ -120,7 +120,7 @@ class ScreenCaptureService : Service() {
         if (busy || elapsed < ScreenCaptureBridge.minIntervalMs) {
             val hasPending = synchronized(pendingLock) { pendingBitmap != null }
             if (hasPending) {
-                val waitMs = if (busy) 20L else (ScreenCaptureBridge.minIntervalMs - elapsed + 5L)
+                val waitMs = if (busy) 10L else (ScreenCaptureBridge.minIntervalMs - elapsed + 4L)
                 schedulePendingFlush(waitMs)
             }
             return@Runnable
@@ -136,7 +136,12 @@ class ScreenCaptureService : Service() {
         lastFrameHandledMs = now
         val consumer = ScreenCaptureBridge.onFrameCaptured
         if (consumer != null) {
-            consumer.invoke(nextBmp)
+            try {
+                consumer.invoke(nextBmp)
+            } catch (t: Throwable) {
+                com.example.engine.CrashLogManager.recordNonFatal(this, "CaptureFlushFrame", t)
+                if (!nextBmp.isRecycled) runCatching { nextBmp.recycle() }
+            }
         } else {
             nextBmp.recycle()
         }
@@ -164,14 +169,21 @@ class ScreenCaptureService : Service() {
         // Foreground service MUST be entered BEFORE obtaining MediaProjection on Android 14+
         ensureNotificationChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "CaptureStartForeground", t)
+            ScreenCaptureBridge.updateCapturing(false, "سیستم اجازه اجرای سرویس ضبط صفحه را نداد: ${t.message ?: t.javaClass.simpleName}")
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -246,8 +258,9 @@ class ScreenCaptureService : Service() {
             ScreenCaptureBridge.updateCapturing(true, null)
             acquireCaptureWakeLock()
             host.ensureScreenCaptureOcrActive()
-        } catch (e: Exception) {
-            ScreenCaptureBridge.updateCapturing(false, "خطا در شروع ضبط صفحه: ${e.message}")
+        } catch (t: Throwable) {
+            com.example.engine.CrashLogManager.recordNonFatal(this, "StartMediaProjection", t)
+            ScreenCaptureBridge.updateCapturing(false, "خطا در شروع ضبط صفحه: ${t.message ?: t.javaClass.simpleName}")
             tearDownCapture()
             stopSelf()
         }
@@ -299,9 +312,11 @@ class ScreenCaptureService : Service() {
                         }
                         lastPendingCapturedMs = now
                     }
-                    val waitMs = if (busy) 24L else (minInterval - elapsed + 5L)
+                    val waitMs = if (busy) 12L else (minInterval - elapsed + 4L)
                     schedulePendingFlush(waitMs)
                 }
+            } catch (t: Throwable) {
+                com.example.engine.CrashLogManager.recordNonFatal(this, "CaptureFrame", t)
             } finally {
                 runCatching { img.close() }
             }
@@ -313,7 +328,7 @@ class ScreenCaptureService : Service() {
         val handler = captureHandler ?: return
         if (pendingFlushScheduled || isTearingDown.get()) return
         pendingFlushScheduled = true
-        handler.postDelayed(flushPendingFrameRunnable, delayMs.coerceIn(15L, 150L))
+        handler.postDelayed(flushPendingFrameRunnable, delayMs.coerceIn(10L, 120L))
     }
 
     private fun scheduleDisplayReconfigureCheck() {

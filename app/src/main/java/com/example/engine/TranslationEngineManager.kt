@@ -42,6 +42,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,14 +88,18 @@ class TranslationEngineManager(
     context: Context,
     private val downloader: ResumableDownloadManager = ResumableDownloadManager(),
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .connectTimeout(650, TimeUnit.MILLISECONDS)
-        .readTimeout(850, TimeUnit.MILLISECONDS)
-        .writeTimeout(800, TimeUnit.MILLISECONDS)
-        .callTimeout(1050, TimeUnit.MILLISECONDS)
+        .connectTimeout(4_000, TimeUnit.MILLISECONDS)
+        .readTimeout(5_000, TimeUnit.MILLISECONDS)
+        .writeTimeout(4_000, TimeUnit.MILLISECONDS)
+        .callTimeout(7_000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
-        .retryOnConnectionFailure(false)
+        .retryOnConnectionFailure(true)
         .build(),
     private val onlineTranslateEndpointBase: String = "https://translate.googleapis.com/translate_a/single"
 ) {
@@ -120,7 +125,11 @@ class TranslationEngineManager(
     @Volatile
     private var gtxCooldownUntilMs: Long = 0L
     @Volatile
+    private var geminiConsecutiveFailures: Int = 0
+    @Volatile
     private var geminiCooldownUntilMs: Long = 0L
+    @Volatile
+    private var lastOnlineErrorReason: String? = null
 
     private val downloadedTerms = LinkedHashMap<String, String>()
     private val downloadedPhrases = LinkedHashMap<String, String>()
@@ -181,7 +190,9 @@ class TranslationEngineManager(
     fun resetTransientCooldowns() {
         gtxConsecutiveFailures = 0
         gtxCooldownUntilMs = 0L
+        geminiConsecutiveFailures = 0
         geminiCooldownUntilMs = 0L
+        lastOnlineErrorReason = null
     }
 
     private data class CancellableHttpReply(
@@ -245,6 +256,20 @@ class TranslationEngineManager(
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Pre-warms both the OkHttp TLS pool and the lazy Firebase AI model instance so the first
+     * rapid subtitle translates without cold-start latency.
+     */
+    suspend fun warmUpAllFastPaths() = withContext(Dispatchers.IO) {
+        val isDefaultEndpoint = onlineTranslateEndpointBase.startsWith("https://translate.googleapis.com")
+        coroutineScope {
+            launch { warmUpOnlineConnection() }
+            if (isDefaultEndpoint) {
+                launch { runCatching { fastPersianGeminiTranslator } }
+            }
         }
     }
 
@@ -748,7 +773,9 @@ class TranslationEngineManager(
         synchronized(recentDialogueHistory) { recentDialogueHistory.clear() }
         gtxConsecutiveFailures = 0
         gtxCooldownUntilMs = 0L
+        geminiConsecutiveFailures = 0
         geminiCooldownUntilMs = 0L
+        lastOnlineErrorReason = null
     }
 
     fun getCacheSize(): Int = synchronized(lruCache) { lruCache.size }
@@ -957,6 +984,7 @@ class TranslationEngineManager(
             var refined: String = mlKitOut
             if (isPersianTarget) {
                 customGlossary.filter { !it.isCharacterOrLocation }.sortedByDescending { it.sourceEn.length }.forEach { item ->
+                    if (!refined.contains(item.sourceEn, ignoreCase = true)) return@forEach
                     val regex = Regex("(?i)\\b${Regex.escape(item.sourceEn)}\\b")
                     if (regex.containsMatchIn(refined)) {
                         refined = regex.replace(refined, item.targetFa)
@@ -980,6 +1008,7 @@ class TranslationEngineManager(
         // 4. Custom glossary + downloaded terms + Persian GamingDictionary fallback (only if 100% pure Persian)
         var working = masked
         customGlossary.filter { !it.isCharacterOrLocation }.sortedByDescending { it.sourceEn.length }.forEach { item ->
+            if (!working.contains(item.sourceEn, ignoreCase = true)) return@forEach
             val regex = Regex("(?i)\\b${Regex.escape(item.sourceEn)}\\b")
             if (regex.containsMatchIn(working)) {
                 working = regex.replace(working, item.targetFa)
@@ -987,6 +1016,7 @@ class TranslationEngineManager(
         }
 
         downloadedTerms.entries.sortedByDescending { it.key.length }.forEach { (en, fa) ->
+            if (!working.contains(en, ignoreCase = true)) return@forEach
             val regex = Regex("(?i)\\b${Regex.escape(en)}\\b")
             if (regex.containsMatchIn(working)) {
                 working = regex.replace(working, fa)
@@ -1050,54 +1080,42 @@ class TranslationEngineManager(
             }
         }
 
-        // 2. PRIORITY 1: Context-aware Gaming Persian AI (Firebase AI Logic — gemini-3.5-flash-lite, MINIMAL thinking)
-        // Produces natural, fluent spoken Persian game dialogue instead of robotic literal translation.
-        if (onlineTranslateEndpointBase.startsWith("https://translate.googleapis.com")) {
-            val aiTranslated = translateViaFirebaseAiFast(
-                text = original,
-                sourceLang = settings.sourceLanguage,
-                targetLang = settings.targetLanguage,
+        // 2. Hedged parallel race on default endpoint: Gemini starts immediately at t=0,
+        // GTX fires at t=220ms if Gemini hasn't finished yet (or instantly if Gemini fails/is on cooldown).
+        // First valid result wins immediately and cancels the slower request.
+        val isDefaultEndpoint = onlineTranslateEndpointBase.startsWith("https://translate.googleapis.com")
+        if (isDefaultEndpoint) {
+            raceGeminiAndOnlineHedged(
+                original = original,
+                maskedText = maskedText,
+                restoreMap = restoreMap,
+                settings = settings,
                 customGlossary = customGlossary,
-                glossaryEnabled = settings.isGamingGlossaryEnabled,
-                gameTitle = settings.currentGameTitle,
                 zoneGroup = zoneGroup,
-                recentContext = snapshotRecentDialogue()
+                isPersianTarget = isPersianTarget
+            )?.let { return it }
+        } else {
+            // Non-default endpoint (e.g., custom proxy or local unit-test mock server) stays direct.
+            val onlineTranslated = translateViaOnlineNeuralService(
+                maskedText = maskedText,
+                sourceLang = settings.sourceLanguage,
+                targetLang = settings.targetLanguage
             )
-            if (!aiTranslated.isNullOrBlank() && (!isPersianTarget || isValidPersianTranslation(aiTranslated, original))) {
-                return TranslationResult.Success(
-                    translatedText = aiTranslated,
-                    fromCache = false,
-                    engineUsed = TranslationEngineType.SMART_AUTO
+            if (!onlineTranslated.isNullOrBlank()) {
+                val polished = applyGlossaryAndPolishOnline(
+                    onlineTranslated = onlineTranslated,
+                    restoreMap = restoreMap,
+                    settings = settings,
+                    customGlossary = customGlossary,
+                    isPersianTarget = isPersianTarget
                 )
-            }
-        }
-
-        // 3. PRIORITY 2: Fast online neural fallback (Google GTX) + Persian Gaming Post-Polisher
-        val onlineTranslated = translateViaOnlineNeuralService(
-            maskedText = maskedText,
-            sourceLang = settings.sourceLanguage,
-            targetLang = settings.targetLanguage
-        )
-        if (!onlineTranslated.isNullOrBlank()) {
-            var refined: String = onlineTranslated
-            if (isPersianTarget && settings.isGamingGlossaryEnabled) {
-                customGlossary.filter { !it.isCharacterOrLocation }
-                    .sortedByDescending { it.sourceEn.length }
-                    .forEach { item ->
-                        val regex = Regex("(?i)\\b${Regex.escape(item.sourceEn)}\\b")
-                        if (regex.containsMatchIn(refined)) {
-                            refined = regex.replace(refined, item.targetFa)
-                        }
-                    }
-            }
-            val restored = restoreTokens(refined, restoreMap)
-            val gamingPolished = if (isPersianTarget) polishPersianGamingTranslation(restored) else restored
-            if (!isPersianTarget || isValidPersianTranslation(gamingPolished, original)) {
-                return TranslationResult.Success(
-                    translatedText = gamingPolished,
-                    fromCache = false,
-                    engineUsed = TranslationEngineType.SMART_AUTO
-                )
+                if (!isPersianTarget || isValidPersianTranslation(polished, original)) {
+                    return TranslationResult.Success(
+                        translatedText = polished,
+                        fromCache = false,
+                        engineUsed = TranslationEngineType.SMART_AUTO
+                    )
+                }
             }
         }
 
@@ -1131,7 +1149,133 @@ class TranslationEngineManager(
             customGlossary = customGlossary
         )) {
             is TranslationResult.Success -> offline.copy(engineUsed = TranslationEngineType.SMART_AUTO)
-            is TranslationResult.Error -> offline.copy(engineUsed = TranslationEngineType.SMART_AUTO)
+            is TranslationResult.Error -> {
+                val netErr = lastOnlineErrorReason?.takeIf { it.isNotBlank() }
+                val msg = if (netErr != null) {
+                    "${offline.reasonFa} ($netErr)"
+                } else {
+                    offline.reasonFa
+                }
+                offline.copy(reasonFa = msg, engineUsed = TranslationEngineType.SMART_AUTO)
+            }
+        }
+    }
+
+    private fun applyGlossaryAndPolishOnline(
+        onlineTranslated: String,
+        restoreMap: Map<String, String>,
+        settings: AppSettingsState,
+        customGlossary: List<GlossaryEntity>,
+        isPersianTarget: Boolean
+    ): String {
+        var refined: String = onlineTranslated
+        if (isPersianTarget && settings.isGamingGlossaryEnabled) {
+            customGlossary.filter { !it.isCharacterOrLocation }
+                .sortedByDescending { it.sourceEn.length }
+                .forEach { item ->
+                    if (!refined.contains(item.sourceEn, ignoreCase = true)) return@forEach
+                    val regex = Regex("(?i)\\b${Regex.escape(item.sourceEn)}\\b")
+                    if (regex.containsMatchIn(refined)) {
+                        refined = regex.replace(refined, item.targetFa)
+                    }
+                }
+        }
+        val restored = restoreTokens(refined, restoreMap)
+        return if (isPersianTarget) polishPersianGamingTranslation(restored) else restored
+    }
+
+    private suspend fun raceGeminiAndOnlineHedged(
+        original: String,
+        maskedText: String,
+        restoreMap: Map<String, String>,
+        settings: AppSettingsState,
+        customGlossary: List<GlossaryEntity>,
+        zoneGroup: ZoneGroup,
+        isPersianTarget: Boolean
+    ): TranslationResult.Success? = coroutineScope {
+        val winner = CompletableDeferred<TranslationResult.Success?>()
+        val aiDone = CompletableDeferred<Unit>()
+        val gtxDone = CompletableDeferred<Unit>()
+        val recentContext = snapshotRecentDialogue()
+
+        fun completeNullIfAllFinished() {
+            if (aiDone.isCompleted && gtxDone.isCompleted && !winner.isCompleted) {
+                winner.complete(null)
+            }
+        }
+
+        val gtxJob = launch(Dispatchers.IO) {
+            try {
+                // Give Gemini a brief head start for natural dialogue phrasing; wake early if Gemini fails.
+                withTimeoutOrNull(GEMINI_HEDGE_DELAY_MS) { aiDone.await() }
+                if (winner.isCompleted) return@launch
+                val onlineTranslated = translateViaOnlineNeuralService(
+                    maskedText = maskedText,
+                    sourceLang = settings.sourceLanguage,
+                    targetLang = settings.targetLanguage
+                )
+                if (!onlineTranslated.isNullOrBlank()) {
+                    val gamingPolished = applyGlossaryAndPolishOnline(
+                        onlineTranslated = onlineTranslated,
+                        restoreMap = restoreMap,
+                        settings = settings,
+                        customGlossary = customGlossary,
+                        isPersianTarget = isPersianTarget
+                    )
+                    if (!isPersianTarget || isValidPersianTranslation(gamingPolished, original)) {
+                        winner.complete(
+                            TranslationResult.Success(
+                                translatedText = gamingPolished,
+                                fromCache = false,
+                                engineUsed = TranslationEngineType.SMART_AUTO
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            } finally {
+                gtxDone.complete(Unit)
+                completeNullIfAllFinished()
+            }
+        }
+
+        val aiJob = launch(Dispatchers.IO) {
+            try {
+                val aiTranslated = translateViaFirebaseAiFast(
+                    text = original,
+                    sourceLang = settings.sourceLanguage,
+                    targetLang = settings.targetLanguage,
+                    customGlossary = customGlossary,
+                    glossaryEnabled = settings.isGamingGlossaryEnabled,
+                    gameTitle = settings.currentGameTitle,
+                    zoneGroup = zoneGroup,
+                    recentContext = recentContext
+                )
+                if (!aiTranslated.isNullOrBlank() && (!isPersianTarget || isValidPersianTranslation(aiTranslated, original))) {
+                    winner.complete(
+                        TranslationResult.Success(
+                            translatedText = aiTranslated,
+                            fromCache = false,
+                            engineUsed = TranslationEngineType.SMART_AUTO
+                        )
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            } finally {
+                aiDone.complete(Unit)
+                completeNullIfAllFinished()
+            }
+        }
+
+        try {
+            winner.await()
+        } finally {
+            aiJob.cancel()
+            gtxJob.cancel()
         }
     }
 
@@ -1192,20 +1336,36 @@ class TranslationEngineManager(
         }
 
         return try {
-            val rawOut = withTimeoutOrNull(1_650L) {
+            val rawOut = withTimeoutOrNull(4_000L) {
                 model.generateContent(requestPrompt).text?.trim()
             }?.takeIf { it.isNotBlank() }
             if (rawOut == null) {
-                geminiCooldownUntilMs = System.currentTimeMillis() + CLOUD_COOLDOWN_MS
+                geminiConsecutiveFailures++
+                lastOnlineErrorReason = "تایم‌اوت یا پاسخ خالی Gemini"
+                val cooldownMs = if (geminiConsecutiveFailures >= 2) GEMINI_EXTENDED_COOLDOWN_MS else CLOUD_COOLDOWN_MS
+                geminiCooldownUntilMs = System.currentTimeMillis() + cooldownMs
                 null
             } else {
+                geminiConsecutiveFailures = 0
                 geminiCooldownUntilMs = 0L
                 TranslationPromptEngine.sanitizeLlmOutput(rawOut, targetLang).takeIf { it.isNotBlank() }
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
-            geminiCooldownUntilMs = System.currentTimeMillis() + CLOUD_COOLDOWN_MS
+        } catch (t: Throwable) {
+            geminiConsecutiveFailures++
+            val errMsg = t.message.orEmpty()
+            lastOnlineErrorReason = "خطای Gemini: ${errMsg.take(60).ifBlank { t.javaClass.simpleName }}"
+            val isLongLivedGeminiError = listOf(
+                "403", "404", "429", "appcheck", "app check", "permission_denied",
+                "quota", "api key", "unauthenticated", "not found", "placeholder"
+            ).any { errMsg.contains(it, ignoreCase = true) }
+            val cooldownMs = when {
+                isLongLivedGeminiError -> GEMINI_CONFIG_OR_QUOTA_COOLDOWN_MS
+                geminiConsecutiveFailures >= 2 -> GEMINI_EXTENDED_COOLDOWN_MS
+                else -> CLOUD_COOLDOWN_MS
+            }
+            geminiCooldownUntilMs = System.currentTimeMillis() + cooldownMs
             null
         }
     }
@@ -1224,6 +1384,7 @@ class TranslationEngineManager(
         val sl = toIsoLangCode(sourceLang, "en")
         val tl = toIsoLangCode(targetLang, "fa")
         val encoded = java.net.URLEncoder.encode(maskedText, "UTF-8")
+        var sawRateLimit = false
 
         // 1. Primary ultra-fast GTX endpoint (cooperatively cancellable)
         try {
@@ -1241,10 +1402,16 @@ class TranslationEngineManager(
                     gtxCooldownUntilMs = 0L
                     return@withContext parsed
                 }
+            } else if (reply.code == 429) {
+                sawRateLimit = true
+                lastOnlineErrorReason = "محدودیت موقت سرویس ترجمه (429)"
+            } else {
+                lastOnlineErrorReason = "پاسخ HTTP ${reply.code} از سرویس ترجمه GTX"
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastOnlineErrorReason = "خطای اتصال GTX: ${e.message?.take(60) ?: e.javaClass.simpleName}"
         }
 
         // 2. Fast secondary Chrome-dict endpoint when primary GTX is throttled or blocked
@@ -1264,15 +1431,26 @@ class TranslationEngineManager(
                         gtxCooldownUntilMs = 0L
                         return@withContext parsed
                     }
+                } else if (reply.code == 429) {
+                    sawRateLimit = true
+                    lastOnlineErrorReason = "محدودیت موقت سرویس ترجمه (429)"
+                } else {
+                    lastOnlineErrorReason = "پاسخ HTTP ${reply.code} از سرویس ترجمه"
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastOnlineErrorReason = "خطای اتصال ترجمه آنلاین: ${e.message?.take(60) ?: e.javaClass.simpleName}"
             }
 
-            gtxConsecutiveFailures++
-            if (gtxConsecutiveFailures >= 2) {
-                gtxCooldownUntilMs = System.currentTimeMillis() + CLOUD_COOLDOWN_MS
+            gtxConsecutiveFailures = (gtxConsecutiveFailures + 1).coerceAtMost(6)
+            when {
+                sawRateLimit -> {
+                    gtxCooldownUntilMs = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                }
+                gtxConsecutiveFailures >= 3 -> {
+                    gtxCooldownUntilMs = System.currentTimeMillis() + CLOUD_COOLDOWN_MS
+                }
             }
         }
         null
@@ -1687,7 +1865,7 @@ class TranslationEngineManager(
             Regex("پوشش\\s+بگیرید") to "سنگر بگیرید",
             Regex("پوشش\\s+بگیر") to "سنگر بگیر",
             Regex("تحت\\s+پوشش\\s+بگیر") to "سنگر بگیر",
-            Regex("هدر\\s+رفته") to "کشته شدی",
+            Regex("^\\s*هدر\\s+رفته[.!؟]*\\s*$") to "کشته شدی",
             Regex("چرخ\\s+سلاح") to "منوی سلاح",
             Regex("بارگیری\\s+مجدد") to "خشاب‌گذاری",
             Regex("دوباره\\s+بارگذاری\\s+کنید") to "خشاب عوض کنید",
@@ -1714,7 +1892,11 @@ class TranslationEngineManager(
         )
 
         private const val MLKIT_DOWNLOAD_TIMEOUT_MS = 60_000L
-        private const val CLOUD_COOLDOWN_MS = 10_000L
+        private const val CLOUD_COOLDOWN_MS = 4_000L
+        private const val RATE_LIMIT_COOLDOWN_MS = 5_000L
+        private const val GEMINI_EXTENDED_COOLDOWN_MS = 20_000L
+        private const val GEMINI_CONFIG_OR_QUOTA_COOLDOWN_MS = 30_000L
+        private const val GEMINI_HEDGE_DELAY_MS = 350L
 
         private val STRAY_HUD_WORD_MATCHERS: List<Triple<String, String, Regex>> = mapOf(
             "Checkpoint" to "چک‌پوینت",
@@ -1737,7 +1919,19 @@ class TranslationEngineManager(
             "Exit" to "خروج",
             "HP" to "سلامتی",
             "XP" to "تجربه",
-            "MP" to "مانا"
+            "MP" to "مانا",
+            "LB" to "ال‌بی",
+            "RB" to "آربی",
+            "LT" to "ال‌تی",
+            "RT" to "آرتی",
+            "LS" to "ال‌اس",
+            "RS" to "آراس",
+            "L1" to "ال۱",
+            "R1" to "آر۱",
+            "L2" to "ال۲",
+            "R2" to "آر۲",
+            "L3" to "ال۳",
+            "R3" to "آر۳"
         ).entries
             .sortedByDescending { it.key.length }
             .map { (en, fa) -> Triple(en, fa, Regex("(?i)\\b${Regex.escape(en)}\\b")) }

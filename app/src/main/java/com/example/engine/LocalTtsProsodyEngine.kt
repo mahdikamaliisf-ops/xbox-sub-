@@ -284,6 +284,7 @@ class FirebaseLiteEmotionCueFetcher : EmotionCueFetcher {
 interface LocalTtsBackend {
     val status: StateFlow<LocalTtsStatus>
     fun warmUp()
+    fun warmUp(targetGender: VoiceGender?) = warmUp()
     fun refreshInstalledVoices() = Unit
     fun invalidateVoice(gender: VoiceGender) = Unit
     suspend fun speak(
@@ -327,6 +328,19 @@ object DefaultSherpaNativeTtsFactory : SherpaNativeTtsFactory {
             throw IllegalStateException("داده آوایی espeak-ng-data بسته صدا ناقص است؛ بسته را مجدداً دانلود کنید.")
         }
 
+        if (SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(files)) {
+            throw IllegalStateException("مدل صوتی ناسازگار (${files.onnxFile.name}) برای جلوگیری از کرش بومی مسدود شد.")
+        }
+        if (SherpaOnnxArchiveExtractor.hasNativeCrashSentinel(files)) {
+            throw IllegalStateException("بارگذاری قبلی این مدل صوتی باعث کرش بومی شده است؛ بسته باید مجدداً دانلود شود.")
+        }
+        if (!SherpaOnnxArchiveExtractor.hasValidTokensFormat(files.tokensFile)) {
+            throw IllegalStateException("قالب فایل tokens.txt نامعتبر یا آسیب‌دیده است؛ بسته صدا را مجدداً دانلود کنید.")
+        }
+
+        val sentinelFile = SherpaOnnxArchiveExtractor.nativeCrashSentinelFile(files.onnxFile)
+        runCatching { sentinelFile.writeText(System.currentTimeMillis().toString()) }
+
         val engine = try {
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
             val vitsConfig = OfflineTtsVitsModelConfig(
@@ -350,8 +364,11 @@ object DefaultSherpaNativeTtsFactory : SherpaNativeTtsFactory {
                 model = modelConfig,
                 maxNumSentences = 1
             )
-            OfflineTts(assetManager = null, config = ttsConfig)
+            val created = OfflineTts(assetManager = null, config = ttsConfig)
+            runCatching { sentinelFile.delete() }
+            created
         } catch (t: Throwable) {
+            runCatching { sentinelFile.delete() }
             Log.e(TAG, "Failed to initialize native Sherpa-ONNX OfflineTts: ${t.message}", t)
             throw IllegalStateException(
                 "خطا در بارگذاری موتور بومی Sherpa-ONNX (${t.javaClass.simpleName}): ${t.message ?: "خطای ناشناخته"}",
@@ -423,7 +440,10 @@ class SherpaOnnxOfflineTtsBackend(
 
     private fun resolveIranianModelFiles(gender: VoiceGender): SherpaVoiceModelFiles? {
         val files = SherpaOnnxArchiveExtractor.resolveModelFiles(voiceDirProvider(gender)) ?: return null
-        return if (SherpaOnnxArchiveExtractor.isDeprecatedNonIranianPack(files)) null else files
+        if (SherpaOnnxArchiveExtractor.isDeprecatedNonIranianPack(files)) return null
+        if (SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(files)) return null
+        if (SherpaOnnxArchiveExtractor.hasNativeCrashSentinel(files)) return null
+        return files
     }
 
     override fun refreshInstalledVoices() {
@@ -451,15 +471,18 @@ class SherpaOnnxOfflineTtsBackend(
     }
 
     override fun warmUp() {
+        warmUp(targetGender = null)
+    }
+
+    override fun warmUp(targetGender: VoiceGender?) {
         refreshInstalledVoices()
+        val gender = targetGender ?: return
         scope.launch(Dispatchers.IO) {
-            for (gender in VoiceGender.entries) {
-                val files = resolveIranianModelFiles(gender) ?: continue
-                runCatching { getOrLoadEngine(gender, files) }
-                    .onFailure { err ->
-                        Log.w(TAG, "Preload Sherpa-ONNX ${gender.id} skipped: ${err.message}")
-                    }
-            }
+            val files = resolveIranianModelFiles(gender) ?: return@launch
+            runCatching { getOrLoadEngine(gender, files) }
+                .onFailure { err ->
+                    Log.w(TAG, "Preload Sherpa-ONNX ${gender.id} skipped: ${err.message}")
+                }
         }
     }
 
@@ -695,8 +718,9 @@ class SherpaOnnxOfflineTtsBackend(
         )
 
         fun isNativeFemaleCheckpoint(files: SherpaVoiceModelFiles): Boolean {
+            if (SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(files)) return false
             val n = files.onnxFile.name.lowercase(Locale.US)
-            return n.contains("mana") || n.contains("female") || n.contains("woman")
+            return n.contains("female") || n.contains("woman")
         }
 
         fun normalizeForEspeakPersian(input: String): String {

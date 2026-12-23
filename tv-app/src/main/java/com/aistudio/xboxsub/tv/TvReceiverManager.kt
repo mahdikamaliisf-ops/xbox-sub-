@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -147,15 +148,21 @@ object TvReceiverManager {
                 }
 
                 // 2. Expire individual group subtitles whose display TTL passed (sticky Long.MAX_VALUE stays until changed/cleared)
-                val current = _activeSubtitles.value
-                if (current.isNotEmpty()) {
+                val expiredKeys = mutableListOf<TvGroupType>()
+                _activeSubtitles.update { current ->
+                    if (current.isEmpty()) return@update current
                     val filtered = current.filter { (group, sub) ->
                         val effectiveExpiry = effectiveExpiryByGroup[group] ?: sub.expiresAtMs
-                        effectiveExpiry > now
+                        val keep = effectiveExpiry > now
+                        if (!keep) expiredKeys.add(group)
+                        keep
                     }
-                    if (filtered.size != current.size) {
-                        current.keys.filterNot { it in filtered }.forEach { effectiveExpiryByGroup.remove(it) }
-                        _activeSubtitles.value = filtered
+                    if (filtered.size == current.size) current else filtered
+                }
+                expiredKeys.forEach { group ->
+                    val currentSub = _activeSubtitles.value[group]
+                    if (currentSub == null) {
+                        effectiveExpiryByGroup.remove(group)
                     }
                 }
             }
@@ -362,7 +369,7 @@ object TvReceiverManager {
         _connectionState.value = TvConnectionState.CONNECTED
 
         val prevSeq = lastSequenceByGroup[group] ?: -1L
-        if (sequence > 0 && sequence <= prevSeq) {
+        if (!isTest && sequence > 0 && sequence <= prevSeq) {
             return JSONObject().apply {
                 put("ok", false)
                 put("ignored", true)
@@ -371,7 +378,7 @@ object TvReceiverManager {
                 put("receivedSequence", sequence)
             }
         }
-        if (sequence > 0) {
+        if (sequence > prevSeq && sequence > 0) {
             lastSequenceByGroup[group] = sequence
         }
 
@@ -436,10 +443,12 @@ object TvReceiverManager {
         )
 
         effectiveExpiryByGroup[group] = expiresAtMs
-        val nextMap = _activeSubtitles.value.toMutableMap()
-        nextMap[group] = item
-        _activeSubtitles.value = nextMap
-        _receivedCount.value += 1
+        _activeSubtitles.update { current ->
+            val nextMap = current.toMutableMap()
+            nextMap[group] = item
+            nextMap
+        }
+        _receivedCount.update { it + 1 }
 
         return JSONObject().apply {
             put("ok", true)
@@ -455,9 +464,8 @@ object TvReceiverManager {
 
     fun clearGroup(group: TvGroupType) {
         effectiveExpiryByGroup.remove(group)
-        val nextMap = _activeSubtitles.value.toMutableMap()
-        if (nextMap.remove(group) != null) {
-            _activeSubtitles.value = nextMap
+        _activeSubtitles.update { current ->
+            if (!current.containsKey(group)) current else current - group
         }
     }
 

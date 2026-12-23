@@ -645,6 +645,22 @@ private fun XsubLibraryTab(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary
                                 )
+                                if (doc.sectionsSummaryFa.isNotBlank()) {
+                                    Text(
+                                        text = doc.sectionsSummaryFa,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent.copy(alpha = 0.9f)
+                                    )
+                                }
+                                if (doc.detectedSchemaSummaryFa.isNotBlank()) {
+                                    Text(
+                                        text = "ستون‌ها: ${doc.detectedSchemaSummaryFa}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
                                     text = doc.fileName,
                                     style = MaterialTheme.typography.labelSmall,
@@ -776,7 +792,9 @@ private fun XsubDialogueEditorTab(
             if (q.isEmpty() ||
                 entry.en.lowercase().contains(q) ||
                 entry.fa.lowercase().contains(q) ||
-                entry.speaker.lowercase().contains(q)
+                entry.speaker.lowercase().contains(q) ||
+                entry.sourceFile.lowercase().contains(q) ||
+                entry.entryId.lowercase().contains(q)
             ) {
                 idx to entry
             } else null
@@ -906,6 +924,29 @@ private fun XsubDialogueEditorTab(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = palette.secondary,
                                         fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (entry.startMs >= 0L) {
+                                    Text(
+                                        text = com.example.engine.XsubSmartSchemaDetector.formatTimeMs(entry.startMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent
+                                    )
+                                }
+                                if (entry.sourceFile.isNotBlank()) {
+                                    Text(
+                                        text = entry.sourceFile,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (entry.entryId.isNotBlank()) {
+                                    Text(
+                                        text = "#${entry.entryId}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary
                                     )
                                 }
                             }
@@ -1045,7 +1086,7 @@ private fun XsubEntryEditorDialog(
                     val cleanFa = faDraft.trim()
                     if (cleanEn.isNotEmpty() && cleanFa.isNotEmpty()) {
                         onSave(
-                            XsubEntry(
+                            initial.copy(
                                 en = cleanEn,
                                 fa = cleanFa,
                                 zone = zoneDraft,

@@ -44,13 +44,49 @@ class TextStabilityCoordinator {
 
     private val sequenceGenerator = AtomicLong(1L)
     private val isFrameBusy = AtomicBoolean(false)
+    private val frameSlotAcquiredAtMs = AtomicLong(0L)
+    private val frameSlotTokenGen = AtomicLong(0L)
+    private val activeFrameSlotToken = AtomicLong(0L)
     private val zoneStates = ConcurrentHashMap<Int, ZoneTrackState>()
 
-    fun isFrameSlotBusy(): Boolean = isFrameBusy.get()
+    fun isFrameSlotBusy(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isFrameBusy.get()) return false
+        val acquiredAt = frameSlotAcquiredAtMs.get()
+        if (acquiredAt > 0L && (nowMs - acquiredAt) > STUCK_FRAME_SLOT_TIMEOUT_MS) {
+            return false
+        }
+        return true
+    }
 
-    fun tryAcquireFrameSlot(): Boolean = isFrameBusy.compareAndSet(false, true)
+    fun tryAcquireFrameSlot(nowMs: Long = System.currentTimeMillis()): Boolean =
+        tryAcquireFrameSlotToken(nowMs) > 0L
 
-    fun releaseFrameSlot() {
+    fun tryAcquireFrameSlotToken(nowMs: Long = System.currentTimeMillis()): Long {
+        if (isFrameBusy.compareAndSet(false, true)) {
+            val token = frameSlotTokenGen.incrementAndGet()
+            activeFrameSlotToken.set(token)
+            frameSlotAcquiredAtMs.set(nowMs)
+            return token
+        }
+        val acquiredAt = frameSlotAcquiredAtMs.get()
+        if (acquiredAt > 0L && (nowMs - acquiredAt) > STUCK_FRAME_SLOT_TIMEOUT_MS) {
+            // Reclaim a stalled frame slot atomically so OCR pipeline can never freeze forever
+            if (frameSlotAcquiredAtMs.compareAndSet(acquiredAt, nowMs)) {
+                val token = frameSlotTokenGen.incrementAndGet()
+                activeFrameSlotToken.set(token)
+                isFrameBusy.set(true)
+                return token
+            }
+        }
+        return 0L
+    }
+
+    fun releaseFrameSlot(token: Long = 0L) {
+        if (token > 0L && activeFrameSlotToken.get() != token) {
+            return
+        }
+        activeFrameSlotToken.set(0L)
+        frameSlotAcquiredAtMs.set(0L)
         isFrameBusy.set(false)
     }
 
@@ -271,16 +307,28 @@ class TextStabilityCoordinator {
 
     fun resetAll() {
         zoneStates.clear()
+        activeFrameSlotToken.set(0L)
+        frameSlotAcquiredAtMs.set(0L)
         isFrameBusy.set(false)
     }
 
     fun nextManualSequence(): Long = sequenceGenerator.getAndIncrement()
 
+    fun advanceSequencePast(minExclusive: Long) {
+        while (true) {
+            val current = sequenceGenerator.get()
+            val target = minExclusive + 1L
+            if (current >= target) return
+            if (sequenceGenerator.compareAndSet(current, target)) return
+        }
+    }
+
     companion object {
         const val MIN_HOLD_SETTLE_MS = 60L
-        const val DEFAULT_SETTLE_DELAY_MS = 80L
+        const val DEFAULT_SETTLE_DELAY_MS = 70L
         const val MAX_HOLD_SETTLE_MS = 95L
-        const val JITTER_TRIGRAM_SUPPRESS_THRESHOLD = 0.65f
+        const val STUCK_FRAME_SLOT_TIMEOUT_MS = 5_000L
+        const val JITTER_TRIGRAM_SUPPRESS_THRESHOLD = 0.72f
         const val BROKEN_ARTIFACT_SIM_THRESHOLD = 0.40f
 
         fun canonicalizeForComparison(text: String): String {

@@ -38,6 +38,7 @@ class TvHttpClient {
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs + 800L, TimeUnit.MILLISECONDS)
         if (wifiNetwork != null) {
             builder.socketFactory(wifiNetwork.socketFactory)
         } else {
@@ -105,17 +106,44 @@ class TvHttpClient {
         ttlMs: Long = 3500L,
         isTest: Boolean = false,
         wifiNetwork: Network? = null,
-        onPortRecovered: ((Int) -> Unit)? = null
+        onPortRecovered: ((Int) -> Unit)? = null,
+        onSequenceSynced: ((Long) -> Unit)? = null
     ): Result<JSONObject> {
-        val body = JSONObject().apply {
-            put("protocolVersion", 1)
-            put("group", group.id)
-            put("text", translatedText)
-            put("sequence", sequence)
-            put("ttlMs", ttlMs)
-            put("isTest", isTest)
+        suspend fun postWithSeq(seq: Long): Result<JSONObject> {
+            val body = JSONObject().apply {
+                put("protocolVersion", 1)
+                put("group", group.id)
+                put("text", translatedText)
+                put("sequence", seq)
+                put("ttlMs", ttlMs)
+                put("isTest", isTest)
+            }
+            return executePostWithPortFallback(ip, port, "/overlay", body, wifiNetwork, timeoutMs = 2500L, onPortRecovered)
         }
-        return executePostWithPortFallback(ip, port, "/overlay", body, wifiNetwork, timeoutMs = 2500L, onPortRecovered)
+
+        val firstRes = postWithSeq(sequence)
+        val firstJson = firstRes.getOrNull() ?: return firstRes
+        if (!firstJson.optBoolean("ok", true)) {
+            val reason = firstJson.optString("reason", "")
+            if (reason == "stale_sequence") {
+                val tvLastSeq = firstJson.optLong("lastSequence", sequence)
+                val syncedSeq = maxOf(tvLastSeq + 1L, sequence + 1L)
+                onSequenceSynced?.invoke(syncedSeq)
+                val retryRes = postWithSeq(syncedSeq)
+                val retryJson = retryRes.getOrNull() ?: return retryRes
+                return if (retryJson.optBoolean("ok", true)) {
+                    Result.success(retryJson)
+                } else {
+                    Result.failure(
+                        IllegalStateException("تلویزیون نمایش زیرنویس را رد کرد (${retryJson.optString("reason", "unknown")}).")
+                    )
+                }
+            }
+            return Result.failure(
+                IllegalStateException("تلویزیون نمایش زیرنویس را رد کرد (${reason.ifBlank { "unknown" }}).")
+            )
+        }
+        return firstRes
     }
 
     suspend fun clearOverlay(

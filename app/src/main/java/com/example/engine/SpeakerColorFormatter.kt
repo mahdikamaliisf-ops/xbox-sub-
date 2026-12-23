@@ -22,7 +22,7 @@ import kotlin.math.abs
  */
 object SpeakerColorFormatter {
 
-    private val SPEAKER_LINE_REGEX = Regex("^([\\u0600-\\u06FFa-zA-Z0-9\\u200c\\s]{2,22})([:：])\\s*(.+)$")
+    private val SPEAKER_LINE_REGEX = Regex("^([\\u0600-\\u06FFa-zA-Z][\\u0600-\\u06FFa-zA-Z0-9\\u200c\\s]{1,21})([:：])\\s+(.+)$")
     private val CHOICE_PREFIX_REGEX = Regex("^((?:[1-9]|[\\u06F1-\\u06F9])\\s*[.)\\-]|\\[?[A-D]\\]?\\s*[.)\\-])\\s*(.+)$")
 
     private val FALLBACK_PALETTE: List<Long> = listOf(
@@ -113,9 +113,9 @@ object SpeakerColorFormatter {
         val speaker = match.groupValues[1].trim()
         val colon = match.groupValues[2]
         val body = match.groupValues[3].trim()
-        // Ignore zone labels or overly generic words so only true speaker names get badge-colored
-        if (speaker.length < 2 || body.isEmpty()) return null
-        if (speaker == "http" || speaker == "https") return null
+        // Ignore zone labels, numeric times (12:30), or overly generic words so only true speaker names get badge-colored
+        if (speaker.length < 2 || speaker.count { it.isLetter() } < 2 || body.isEmpty()) return null
+        if (speaker.equals("http", ignoreCase = true) || speaker.equals("https", ignoreCase = true)) return null
         return "$speaker$colon " to body
     }
 

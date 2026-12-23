@@ -517,6 +517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun testActiveTranslationEngine(): String {
         val s = settings.value
+        translationManager.resetTransientCooldowns()
         return when (val res = translationManager.translate("Watch your back, soldier!", s, customGlossary.value)) {
             is TranslationResult.Success -> "تست موفق: «${res.translatedText}»"
             is TranslationResult.Error -> "خطا: ${res.reasonFa}"
@@ -906,7 +907,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sequence = seq,
                 ttlMs = 45_000L,
                 isTest = true,
-                wifiNetwork = wifi
+                wifiNetwork = wifi,
+                onSequenceSynced = { syncedSeq ->
+                    stability.advanceSequencePast(syncedSeq)
+                }
             )
             res.fold(
                 onSuccess = {

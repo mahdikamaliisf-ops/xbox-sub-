@@ -15,12 +15,19 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class PixelCropRect(
     val left: Int,
@@ -42,11 +49,22 @@ object OcrTextPipeline {
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
+    // Serializes JNI/TFLite calls to prevent MediaTek/MIUI native SIGSEGV crashes under concurrent zones + parallel passes
+    private val mlKitMutex = Mutex()
+    private const val MLKIT_MUTEX_WAIT_MS = 3_000L
+    private const val MLKIT_TASK_TIMEOUT_MS = 2_500L
 
     private val rowScratchTl = ThreadLocal<IntArray>()
     private val pixelScratchTl = ThreadLocal<IntArray>()
     private val lumaScratchTl = ThreadLocal<IntArray>()
     private val integralScratchTl = ThreadLocal<IntArray>()
+
+    private fun releaseThreadScratchBuffers() {
+        rowScratchTl.remove()
+        pixelScratchTl.remove()
+        lumaScratchTl.remove()
+        integralScratchTl.remove()
+    }
 
     private fun borrowRowBuffer(minSize: Int): IntArray {
         val cur = rowScratchTl.get()
@@ -113,7 +131,7 @@ object OcrTextPipeline {
         topInsetFraction: Float = 0f,
         bottomInsetFraction: Float = 0f
     ): Bitmap? {
-        if (sourceBitmap.width < 16 || sourceBitmap.height < 16) return null
+        if (sourceBitmap.isRecycled || sourceBitmap.width < 16 || sourceBitmap.height < 16) return null
         val rect = computeSafeCropRect(
             bitmapWidth = sourceBitmap.width,
             bitmapHeight = sourceBitmap.height,
@@ -124,21 +142,25 @@ object OcrTextPipeline {
         if (rect.width < 12 || rect.height < 12) return null
         return try {
             Bitmap.createBitmap(sourceBitmap, rect.left, rect.top, rect.width, rect.height)
-        } catch (_: Exception) {
+        } catch (oom: OutOfMemoryError) {
+            releaseThreadScratchBuffers()
+            null
+        } catch (_: Throwable) {
             null
         }
     }
 
     /**
-     * Zero-allocation fast (<0.15ms) 16x8 luma + horizontal edge + bright-white glyph fingerprint.
+     * Zero-allocation fast (<0.15ms) 24x10 luma + horizontal edge + bright-white glyph fingerprint.
+     * Denser grid prevents collisions during rapid back-and-forth dialogue switches (e.g. GTA V).
      */
     fun computeZoneVisualFingerprint(bitmap: Bitmap): Long {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 8 || h < 4) return 0L
         var hash = -0x340d631b7bdddcdbL
-        val cols = 16
-        val rows = 8
+        val cols = 24
+        val rows = 10
         var brightWhiteHits = 0
         val rowPixels = borrowRowBuffer(w)
         for (r in 0 until rows) {
@@ -155,7 +177,7 @@ object OcrTextPipeline {
                 val maxC = max(red, max(green, blue))
                 val minC = min(red, min(green, blue))
                 val chroma = maxC - minC
-                val isBrightWhiteGlyph = luma >= 190 && chroma <= 56
+                val isBrightWhiteGlyph = luma >= 182 && chroma <= 62
                 if (isBrightWhiteGlyph) brightWhiteHits++
                 val lumaBucket = luma ushr 3
                 val edgeDelta = if (prevLuma >= 0) abs(luma - prevLuma) ushr 4 else 0
@@ -185,17 +207,19 @@ object OcrTextPipeline {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 12 || h < 8) return ZoneTextSignal(false, false, false, 0)
-        val sampleRows = 12.coerceAtMost(h)
+        val sampleRows = 16.coerceAtMost(h)
         val rowPixels = borrowRowBuffer(w)
-        val colStep = (w / 48).coerceAtLeast(1)
+        val colStep = (w / 56).coerceAtLeast(1)
 
         var minL = 255
         var maxL = 0
         var lumaSum = 0L
         var totalSamples = 0
         var brightLowChromaCount = 0
+        var ultraWhiteCount = 0
         var darkPixelCount = 0
         var strongEdgeCount = 0
+        var whitePopEdgeCount = 0
         var midToneEdgeCount = 0
 
         for (r in 0 until sampleRows) {
@@ -216,12 +240,15 @@ object OcrTextPipeline {
 
                 val maxC = max(red, max(green, blue))
                 val minC = min(red, min(green, blue))
-                if (l >= 182 && (maxC - minC) <= 74) brightLowChromaCount++
-                if (l <= 95) darkPixelCount++
+                val chroma = maxC - minC
+                if (l >= 174 && chroma <= 78) brightLowChromaCount++
+                if (l >= 238 && chroma <= 28) ultraWhiteCount++
+                if (l <= 98) darkPixelCount++
                 if (prevL >= 0) {
                     val delta = abs(l - prevL)
-                    if (delta >= 34) strongEdgeCount++
-                    else if (delta in 14..33) midToneEdgeCount++
+                    if (delta >= 28) strongEdgeCount++
+                    else if (delta in 10..27) midToneEdgeCount++
+                    if (delta >= 14 && (l >= 236 || prevL >= 236)) whitePopEdgeCount++
                 }
                 prevL = l
                 x += colStep
@@ -230,10 +257,17 @@ object OcrTextPipeline {
         val avgLuma = if (totalSamples > 0) (lumaSum / totalSamples).toInt() else 0
         val range = (maxL - minL).coerceAtLeast(0)
         val brightRatio = if (totalSamples > 0) brightLowChromaCount.toFloat() / totalSamples else 0f
+        val ultraWhiteRatio = if (totalSamples > 0) ultraWhiteCount.toFloat() / totalSamples else 0f
         val busyRatio = if (totalSamples > 0) (strongEdgeCount + midToneEdgeCount).toFloat() / totalSamples else 0f
-        val hasBrightGlyphs = brightLowChromaCount >= 4 && brightRatio <= 0.78f && (strongEdgeCount >= 3 || range >= 36)
-        val hasDarkOnLightUi = avgLuma >= 122 && darkPixelCount >= 6 && strongEdgeCount >= 4 && range >= 45
-        val isBusyBackground = range >= 50 && busyRatio >= 0.18f && avgLuma in 48..205
+        val hasDaylightWhiteGlyphs = avgLuma >= 195 &&
+            ultraWhiteCount >= 3 &&
+            ultraWhiteRatio <= 0.55f &&
+            (whitePopEdgeCount >= 2 || range >= 16)
+        val hasBrightGlyphs =
+            (brightLowChromaCount >= 3 && brightRatio <= 0.88f && (strongEdgeCount >= 2 || range >= 16)) ||
+                hasDaylightWhiteGlyphs
+        val hasDarkOnLightUi = avgLuma >= 122 && darkPixelCount >= 6 && strongEdgeCount >= 4 && range >= 40
+        val isBusyBackground = range >= 42 && busyRatio >= 0.15f && avgLuma in 40..225
         return ZoneTextSignal(
             hasBrightGlyphs = hasBrightGlyphs,
             hasDarkOnLightUi = hasDarkOnLightUi,
@@ -318,7 +352,10 @@ object OcrTextPipeline {
                 paddedBitmap.recycle()
                 cropped
             }
-        } catch (_: Exception) {
+        } catch (oom: OutOfMemoryError) {
+            releaseThreadScratchBuffers()
+            null
+        } catch (_: Throwable) {
             null
         }
     }
@@ -347,21 +384,21 @@ object OcrTextPipeline {
     private const val QUIET_ZONE_PX = 16
 
     /**
-     * Builds an optimally scaled bitmap for ML Kit (capped at 960x240 so RAM/CPU stay light
-     * while small hairline subtitle strips get crisp 24-38px stroke height).
+     * Builds an optimally scaled bitmap for ML Kit (capped at 1280x288 so hairline borderless
+     * subtitles on 720p/1080p frames stay razor-sharp while keeping RAM/CPU light).
      */
     fun prepareScaledSubtitleBitmap(source: Bitmap): Bitmap {
         val w = source.width
         val h = source.height
         if (w <= 0 || h <= 0) return source
         val scale = when {
-            h < 64 && w < 520 -> 2.0f
-            h < 105 && w < 720 -> 1.5f
+            h < 84 && w < 640 -> 2.0f
+            h < 130 && w < 880 -> 1.5f
             else -> 1.0f
         }
         if (scale <= 1.05f) return source
-        val targetW = (w * scale).toInt().coerceAtMost(960)
-        val targetH = (h * scale).toInt().coerceAtMost(240)
+        val targetW = (w * scale).toInt().coerceAtMost(1280)
+        val targetH = (h * scale).toInt().coerceAtMost(288)
         return runCatching {
             Bitmap.createScaledBitmap(source, targetW, targetH, true)
         }.getOrDefault(source)
@@ -468,18 +505,20 @@ object OcrTextPipeline {
                 val localContrast = yVal - localAvg2D
 
                 // Check 2px neighborhood for a subtle dark outline / shadow halo (common in RDR2/Tomb Raider/RE)
-                val hasDarkHalo = (x >= 2 && luma[idx - 2] < yVal - 42) ||
-                    (x + 2 < w && luma[idx + 2] < yVal - 42) ||
-                    (y >= 2 && luma[idx - 2 * w] < yVal - 42) ||
-                    (y + 2 < h && luma[idx + 2 * w] < yVal - 42)
+                val hasDarkHalo = (x >= 2 && luma[idx - 2] < yVal - 30) ||
+                    (x + 2 < w && luma[idx + 2] < yVal - 30) ||
+                    (y >= 2 && luma[idx - 2 * w] < yVal - 30) ||
+                    (y + 2 < h && luma[idx + 2 * w] < yVal - 30)
 
-                val isCrispWhiteStroke = yVal >= 192 && chroma <= 58 && (localContrast >= 14 || hasDarkHalo)
-                val isLocalPopStroke = yVal >= 166 && chroma <= 66 && localContrast >= 26
-                val isWarmGoldSubtitle = yVal >= 174 && r >= 186 && g >= 166 && (r - b) in 18..135 &&
-                    (localContrast >= 22 || hasDarkHalo)
-                val isCyanOrMintHud = yVal >= 162 && g >= 170 && b >= 165 && localContrast >= 28
+                val isCrispWhiteStroke = yVal >= 186 && chroma <= 62 && (localContrast >= 11 || hasDarkHalo)
+                // Ultra-bright pure white borderless GTA V text over sunlit sky/concrete/headlights
+                val isUltraBrightOnSky = yVal >= 228 && chroma <= 34 && (localContrast >= 6 || hasDarkHalo)
+                val isLocalPopStroke = yVal >= 164 && chroma <= 68 && localContrast >= 22
+                val isWarmGoldSubtitle = yVal >= 170 && r >= 184 && g >= 164 && (r - b) in 16..140 &&
+                    (localContrast >= 18 || hasDarkHalo)
+                val isCyanOrMintHud = yVal >= 160 && g >= 168 && b >= 162 && localContrast >= 24
 
-                if (isCrispWhiteStroke || isLocalPopStroke || isWarmGoldSubtitle || isCyanOrMintHud) {
+                if (isCrispWhiteStroke || isUltraBrightOnSky || isLocalPopStroke || isWarmGoldSubtitle || isCyanOrMintHud) {
                     mask[idx] = true
                     rowHits++
                     totalHits++
@@ -489,7 +528,7 @@ object OcrTextPipeline {
         }
 
         val coverage = totalHits.toFloat() / total.toFloat()
-        if (totalHits < 12 || coverage > 0.68f) {
+        if (totalHits < 12 || coverage > 0.78f) {
             return null
         }
 
@@ -614,13 +653,14 @@ object OcrTextPipeline {
                 val right = (x + localRadius + 1).coerceAtMost(w)
                 val localAvg = (rowPrefix[right] - rowPrefix[left]) / (right - left)
 
-                val isWhiteGlyph = yVal >= 194 && chroma <= 58 && (rowAvg < 206 || yVal >= localAvg + 10)
-                val isLocalWhitePop = yVal >= 176 && chroma <= 54 && (yVal - localAvg) >= 24
-                val isWarmSubtitleGlyph = yVal >= 184 && r >= 192 && g >= 182 && b >= 110 && (r - b) <= 108 &&
-                    (yVal >= brightPeakThreshold || yVal >= localAvg + 22)
-                val isStrongLocalPeak = yVal >= brightPeakThreshold && chroma <= 72 && yVal >= localAvg + 16
+                val isWhiteGlyph = yVal >= 190 && chroma <= 60 && (rowAvg < 212 || yVal >= localAvg + 8)
+                val isPureWhiteOnBrightDaylight = yVal >= 232 && chroma <= 30 && yVal >= localAvg + 6
+                val isLocalWhitePop = yVal >= 172 && chroma <= 56 && (yVal - localAvg) >= 20
+                val isWarmSubtitleGlyph = yVal >= 180 && r >= 190 && g >= 178 && b >= 106 && (r - b) <= 112 &&
+                    (yVal >= brightPeakThreshold || yVal >= localAvg + 18)
+                val isStrongLocalPeak = yVal >= brightPeakThreshold && chroma <= 74 && yVal >= localAvg + 14
 
-                if (isWhiteGlyph || isLocalWhitePop || isWarmSubtitleGlyph || isStrongLocalPeak) {
+                if (isWhiteGlyph || isPureWhiteOnBrightDaylight || isLocalWhitePop || isWarmSubtitleGlyph || isStrongLocalPeak) {
                     mask[idx] = true
                     brightCount++
                 }
@@ -628,7 +668,7 @@ object OcrTextPipeline {
         }
 
         val coverage = brightCount.toFloat() / total.toFloat()
-        if (brightCount < 12 || coverage > 0.72f) {
+        if (brightCount < 12 || coverage > 0.80f) {
             return null
         }
 
@@ -713,16 +753,56 @@ object OcrTextPipeline {
         }
     }
 
-    private suspend fun runMlKitOnBitmap(bitmap: Bitmap): com.google.mlkit.vision.text.Text {
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
-        return suspendCancellableCoroutine { cont ->
-            recognizer.process(inputImage)
-                .addOnSuccessListener { parsed ->
-                    if (cont.isActive) cont.resume(parsed)
+    private suspend fun runMlKitOnBitmap(
+        bitmap: Bitmap,
+        recycleWhenDone: Boolean
+    ): com.google.mlkit.vision.text.Text? {
+        val handedToTask = AtomicBoolean(false)
+        fun recycleIfOwned() {
+            if (recycleWhenDone && !bitmap.isRecycled) {
+                runCatching { bitmap.recycle() }
+            }
+        }
+
+        if (bitmap.isRecycled) {
+            return null
+        }
+
+        return try {
+            withTimeoutOrNull(MLKIT_MUTEX_WAIT_MS) {
+                mlKitMutex.withLock {
+                    if (bitmap.isRecycled) {
+                        return@withLock null
+                    }
+                    val inputImage = InputImage.fromBitmap(bitmap, 0)
+                    withTimeoutOrNull(MLKIT_TASK_TIMEOUT_MS) {
+                        suspendCancellableCoroutine { cont ->
+                            val task = recognizer.process(inputImage)
+                            handedToTask.set(true)
+                            task.addOnSuccessListener { parsed ->
+                                if (cont.isActive) cont.resume(parsed)
+                            }
+                                .addOnFailureListener { exc ->
+                                    if (cont.isActive) cont.resumeWithException(exc)
+                                }
+                                .addOnCanceledListener {
+                                    if (cont.isActive) cont.resumeWithException(CancellationException("ML Kit OCR canceled"))
+                                }
+                                .addOnCompleteListener {
+                                    recycleIfOwned()
+                                }
+                        }
+                    }
                 }
-                .addOnFailureListener { exc ->
-                    if (cont.isActive) cont.resumeWithException(exc)
-                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            // Only recycle eagerly if we never submitted to ML Kit's async native executor.
+            // Once submitted, addOnCompleteListener owns recycling so a timed-out native call cannot hit a recycled Bitmap.
+            if (!handedToTask.get()) {
+                recycleIfOwned()
+            }
         }
     }
 
@@ -747,27 +827,29 @@ object OcrTextPipeline {
         targetLanguage: String = "Persian",
         whiteSubtitleBoost: Boolean = true
     ): String? {
+        if (bitmap.isRecycled || bitmap.width < 12 || bitmap.height < 8) {
+            return null
+        }
         val signal = analyzeZoneTextSignal(bitmap)
-        if (signal.contrastRange < 22) {
+        if (signal.contrastRange < 12) {
             return null
         }
 
         // Pass 1: Smart-scaled original crop
         val scaledPrimary = prepareScaledSubtitleBitmap(bitmap)
-        val primaryText = try {
-            val visionText = runMlKitOnBitmap(scaledPrimary)
-            cleanAndFilterOcrText(extractStableOrderedText(visionText), sourceLanguage, targetLanguage)
-        } finally {
-            if (scaledPrimary !== bitmap && !scaledPrimary.isRecycled) {
-                scaledPrimary.recycle()
-            }
+        val visionPrimary = runMlKitOnBitmap(scaledPrimary, recycleWhenDone = scaledPrimary !== bitmap)
+        val primaryText = visionPrimary?.let {
+            cleanAndFilterOcrText(extractStableOrderedText(it), sourceLanguage, targetLanguage)
         }
 
         val primaryScore = scoreOcrCandidate(primaryText)
         val primarySuspiciousRatio = suspiciousTokenRatio(primaryText)
-        val needsHeavyFallback = primaryText.isNullOrBlank() || primarySuspiciousRatio >= HEAVY_FALLBACK_SUSPICIOUS_RATIO
-        // Selective heavy-OCR fallback: only run heavier stroke isolation passes when primary OCR is empty
-        // OR >= 35% of its tokens are suspicious/broken.
+        // Trigger enhanced passes not only on empty/corrupted reads, but also when a bright/busy
+        // scene returns a suspiciously short/truncated sentence (common with white borderless GTA V text).
+        val needsHeavyFallback = primaryText.isNullOrBlank() ||
+            primarySuspiciousRatio >= HEAVY_FALLBACK_SUSPICIOUS_RATIO ||
+            hasBrokenHyphenArtifact(primaryText) ||
+            (primaryScore < 58 && (signal.hasBrightGlyphs || signal.isBusyBackground))
         if (!whiteSubtitleBoost || !needsHeavyFallback) {
             return primaryText
         }
@@ -775,55 +857,47 @@ object OcrTextPipeline {
         var bestCandidate = primaryText
         var bestScore = primaryScore
 
-        // Pass 2: Busy-Scene 2D Integral-Image Stroke Isolation (excels on explosions, foliage, rain & white text)
-        if (signal.hasBrightGlyphs || signal.isBusyBackground) {
-            val busyIsolated = buildBusySceneStrokeBitmap(bitmap)
-            if (busyIsolated != null) {
-                try {
-                    val visionBusy = runMlKitOnBitmap(busyIsolated)
-                    val busyText = cleanAndFilterOcrText(extractStableOrderedText(visionBusy), sourceLanguage, targetLanguage)
-                    val busyScore = scoreOcrCandidate(busyText)
-                    if (busyScore > bestScore + 4) {
-                        bestCandidate = busyText
-                        bestScore = busyScore
-                    }
-                } finally {
-                    if (!busyIsolated.isRecycled) busyIsolated.recycle()
+        // Run Pass 2 (2D Integral-Image Busy-Scene) and Pass 3 (Borderless White Daylight Pop)
+        // in PARALLEL so recall skyrockets with almost zero extra latency!
+        val parallelCandidates = coroutineScope {
+            val busyJob = if (signal.hasBrightGlyphs || signal.isBusyBackground) {
+                async {
+                    val busyIsolated = buildBusySceneStrokeBitmap(bitmap) ?: return@async null
+                    val visionBusy = runMlKitOnBitmap(busyIsolated, recycleWhenDone = true) ?: return@async null
+                    cleanAndFilterOcrText(extractStableOrderedText(visionBusy), sourceLanguage, targetLanguage)
                 }
-            }
+            } else null
+
+            val whiteJob = if (signal.hasBrightGlyphs) {
+                async {
+                    val whiteIsolated = buildWhiteSubtitleEnhancedBitmap(bitmap) ?: return@async null
+                    val visionWhite = runMlKitOnBitmap(whiteIsolated, recycleWhenDone = true) ?: return@async null
+                    cleanAndFilterOcrText(extractStableOrderedText(visionWhite), sourceLanguage, targetLanguage)
+                }
+            } else null
+
+            listOfNotNull(busyJob?.await(), whiteJob?.await())
         }
 
-        // Pass 3: Borderless white horizontal-pop pass (for ultra-thin white GTA V subtitles on bright sky)
-        if (signal.hasBrightGlyphs && bestScore < 42) {
-            val whiteIsolated = buildWhiteSubtitleEnhancedBitmap(bitmap)
-            if (whiteIsolated != null) {
-                try {
-                    val visionWhite = runMlKitOnBitmap(whiteIsolated)
-                    val whiteText = cleanAndFilterOcrText(extractStableOrderedText(visionWhite), sourceLanguage, targetLanguage)
-                    val whiteScore = scoreOcrCandidate(whiteText)
-                    if (whiteScore > bestScore + 4) {
-                        bestCandidate = whiteText
-                        bestScore = whiteScore
-                    }
-                } finally {
-                    if (!whiteIsolated.isRecycled) whiteIsolated.recycle()
-                }
+        for (candidate in parallelCandidates) {
+            val candScore = scoreOcrCandidate(candidate)
+            if (candScore > bestScore + 3) {
+                bestCandidate = candidate
+                bestScore = candScore
             }
         }
 
         // Pass 4: Local contrast stretch fallback (only on bright paper/smartphone/letter UI crops)
-        if (signal.hasDarkOnLightUi && bestScore < 32) {
+        if (signal.hasDarkOnLightUi && bestScore < 40) {
             val contrastEnhanced = buildLocalContrastEnhancedBitmap(bitmap)
             if (contrastEnhanced != null) {
-                try {
-                    val visionContrast = runMlKitOnBitmap(contrastEnhanced)
+                val visionContrast = runMlKitOnBitmap(contrastEnhanced, recycleWhenDone = true)
+                if (visionContrast != null) {
                     val contrastText = cleanAndFilterOcrText(extractStableOrderedText(visionContrast), sourceLanguage, targetLanguage)
                     val contrastScore = scoreOcrCandidate(contrastText)
-                    if (contrastScore > bestScore + 4) {
+                    if (contrastScore > bestScore + 3) {
                         bestCandidate = contrastText
                     }
-                } finally {
-                    if (!contrastEnhanced.isRecycled) contrastEnhanced.recycle()
                 }
             }
         }
@@ -1062,7 +1136,7 @@ object OcrTextPipeline {
         return cleaned
     }
 
-    private const val HEAVY_FALLBACK_SUSPICIOUS_RATIO = 0.35f
+    private const val HEAVY_FALLBACK_SUSPICIOUS_RATIO = 0.25f
     private val BROKEN_HYPHEN_ARTIFACT_REGEX = Regex("(?:\\w*\\d\\w*-\\w+|\\w+-\\d\\w*|[A-Za-z0-9]{2,}-$)")
 
     /**

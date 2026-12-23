@@ -664,7 +664,7 @@ data class AppSettingsState(
     val isGamingGlossaryEnabled: Boolean = true,
     val preserveCharacterAndLocationNames: Boolean = true,
     val ocrEnabled: Boolean = true,
-    val ocrScanIntervalMs: Long = 70L,
+    val ocrScanIntervalMs: Long = 50L,
     val whiteSubtitleBoostEnabled: Boolean = true,
     val translationDelayMs: Long = 0L,
     val transientHoldDurationMs: Long = 2600L,

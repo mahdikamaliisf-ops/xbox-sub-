@@ -12,7 +12,7 @@ import kotlin.math.abs
  * Uses a zero-allocation fast-path when subtitle lines contain no speaker colon or choice prefix.
  */
 object TvSpeakerFormatter {
-    private val TV_SPEAKER_REGEX = Regex("^([\\u0600-\\u06FFa-zA-Z0-9\\u200c\\s]{2,22})([:：])\\s*(.+)$")
+    private val TV_SPEAKER_REGEX = Regex("^([\\u0600-\\u06FFa-zA-Z][\\u0600-\\u06FFa-zA-Z0-9\\u200c\\s]{1,21})([:：])\\s+(.+)$")
     private val TV_CHOICE_PREFIX_REGEX = Regex("^((?:[1-9]|[\\u06F1-\\u06F9])\\s*[.)\\-]|\\[?[A-D]\\]?\\s*[.)\\-])\\s*(.+)$")
     private val CHOICE_COLOR_INT = 0xFF00E5FF.toInt()
 
@@ -85,7 +85,11 @@ object TvSpeakerFormatter {
                     val speaker = speakerMatch.groupValues[1].trim()
                     val colon = speakerMatch.groupValues[2]
                     val body = speakerMatch.groupValues[3].trim()
-                    if (speaker.length >= 2 && body.isNotEmpty() && !speaker.equals("http", ignoreCase = true)) {
+                    val letterCount = speaker.count { it.isLetter() }
+                    if (speaker.length >= 2 && letterCount >= 2 && body.isNotEmpty() &&
+                        !speaker.equals("http", ignoreCase = true) &&
+                        !speaker.equals("https", ignoreCase = true)
+                    ) {
                         val colorInt = resolveSpeakerColor(speaker)
                         val start = ssb.length
                         ssb.append(speaker).append(colon).append(' ')

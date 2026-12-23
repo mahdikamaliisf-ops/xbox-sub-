@@ -991,6 +991,96 @@ class TtsSanitizerAndStateTest {
         tts.release()
     }
 
+    @Test
+    fun `crashing mana pack and native sentinel lock are quarantined and auto deleted without calling native factory`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val loadedModels = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val tts = PersianTtsManager(ctx)
+        val femaleDir = tts.genderDir(VoiceGender.FEMALE)
+        val maleDir = tts.genderDir(VoiceGender.MALE)
+        femaleDir.deleteRecursively()
+        maleDir.deleteRecursively()
+
+        try {
+            // Seed a valid male amir pack and a poisoned female mana pack (mirrors Poco X3 GT logcat)
+            val maleRoot = java.io.File(maleDir, "vits-piper-fa_IR-amir-medium").apply { mkdirs() }
+            val maleOnnx = java.io.File(maleRoot, "fa_IR-amir-medium.onnx").apply { writeBytes(ByteArray(256) { 0x08 }) }
+            val maleTokens = java.io.File(maleRoot, "tokens.txt").apply {
+                writeText("a 1\nb 2\nc 3\nd 4\ne 5\nf 6\n")
+            }
+            val maleEspeak = java.io.File(maleRoot, "espeak-ng-data").apply { mkdirs() }
+            java.io.File(maleEspeak, "phontab").writeBytes(ByteArray(64) { 0x11 })
+
+            val femaleRoot = java.io.File(femaleDir, "vits-piper-fa_IR-ganji_adabi-medium").apply { mkdirs() }
+            val manaOnnx = java.io.File(femaleRoot, "fa_IR-mana-medium.onnx").apply { writeBytes(ByteArray(256) { 0x08 }) }
+            val manaTokens = java.io.File(femaleRoot, "tokens.txt").apply {
+                writeText("a 1\nb 2\nc 3\nd 4\ne 5\nf 6\n")
+            }
+            val femaleEspeak = java.io.File(femaleRoot, "espeak-ng-data").apply { mkdirs() }
+            java.io.File(femaleEspeak, "phontab").writeBytes(ByteArray(64) { 0x11 })
+
+            val manaModelFiles = com.example.engine.SherpaVoiceModelFiles(manaOnnx, manaTokens, femaleEspeak)
+            assertTrue(com.example.engine.SherpaOnnxArchiveExtractor.isIncompatibleCrashingPack(manaModelFiles))
+            assertFalse(com.example.engine.SherpaOnnxOfflineTtsBackend.isNativeFemaleCheckpoint(manaModelFiles))
+
+            // DefaultSherpaNativeTtsFactory must reject mana ONNX before calling JNI
+            val factoryReject = runCatching {
+                com.example.engine.DefaultSherpaNativeTtsFactory.create(manaModelFiles)
+            }
+            assertTrue(factoryReject.isFailure)
+
+            // DefaultSherpaNativeTtsFactory must reject active native crash sentinel lock
+            val maleModelFiles = com.example.engine.SherpaVoiceModelFiles(maleOnnx, maleTokens, maleEspeak)
+            val sentinel = com.example.engine.SherpaOnnxArchiveExtractor.nativeCrashSentinelFile(maleOnnx)
+            sentinel.writeText("123456")
+            assertTrue(com.example.engine.SherpaOnnxArchiveExtractor.hasNativeCrashSentinel(maleModelFiles))
+            val sentinelReject = runCatching {
+                com.example.engine.DefaultSherpaNativeTtsFactory.create(maleModelFiles)
+            }
+            assertTrue(sentinelReject.isFailure)
+            sentinel.delete()
+
+            // DefaultSherpaNativeTtsFactory must reject malformed tokens.txt
+            val badTokensFile = java.io.File(maleRoot, "tokens_bad.txt").apply { writeText("not_valid_tokens_content_here") }
+            assertFalse(com.example.engine.SherpaOnnxArchiveExtractor.hasValidTokensFormat(badTokensFile))
+
+            // Backend warmUp() with null must NOT eagerly load either model; warmUp(MALE) loads only MALE
+            val backend = com.example.engine.SherpaOnnxOfflineTtsBackend(
+                voiceDirProvider = { if (it == VoiceGender.MALE) maleDir else femaleDir },
+                audioPlayerProvider = { FakeAudioPlayerBackend() },
+                scope = testScope,
+                nativeFactory = com.example.engine.SherpaNativeTtsFactory { files ->
+                    loadedModels.add(files.onnxFile.name)
+                    object : com.example.engine.SherpaNativeTtsHandle {
+                        override fun generate(text: String, sid: Int, speed: Float): Pair<FloatArray, Int> =
+                            FloatArray(800) { 0.25f } to 22050
+                        override fun release() = Unit
+                    }
+                }
+            )
+            backend.warmUp()
+            kotlinx.coroutines.delay(120L)
+            assertTrue("warmUp() without target must not preload native models", loadedModels.isEmpty())
+
+            backend.warmUp(VoiceGender.MALE)
+            kotlinx.coroutines.delay(200L)
+            assertEquals(listOf("fa_IR-amir-medium.onnx"), loadedModels)
+
+            // PersianTtsManager.refreshPackState(FEMALE) must auto-delete the poisoned mana directory
+            val femaleState = tts.refreshPackState(VoiceGender.FEMALE)
+            assertEquals(VoicePackStatus.CORRUPT, femaleState.status)
+            assertFalse("Poisoned mana directory should be auto-removed", femaleDir.exists())
+            assertTrue("Valid male directory must remain untouched", maleOnnx.exists())
+            assertEquals(VoicePackStatus.READY, tts.refreshPackState(VoiceGender.MALE).status)
+        } finally {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            tts.deleteVoicePack(VoiceGender.MALE)
+            tts.deleteVoicePack(VoiceGender.FEMALE)
+            tts.release()
+        }
+    }
+
     private fun createTestTarBz2(dest: java.io.File, entries: Map<String, ByteArray>) {
         java.io.FileOutputStream(dest).use { fos ->
             org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream(fos).use { bzOut ->

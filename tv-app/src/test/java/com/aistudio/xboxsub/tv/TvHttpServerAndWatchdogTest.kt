@@ -666,4 +666,29 @@ class TvHttpServerAndWatchdogTest {
             )
         )
     }
+
+    @Test
+    fun `speaker formatter ignores clock times and urls while rtl detection handles mixed persian english lines`() {
+        val timeLine = "12:30 حرکت به سمت پایگاه"
+        val formattedTime = TvSpeakerFormatter.format(timeLine, 0xFFFFFFFF.toInt())
+        assertFalse("Clock time must not be highlighted as a speaker", formattedTime is android.text.Spanned)
+
+        val persianTime = "۱۲:۴۵ آماده حمله باشید"
+        val formattedPersianTime = TvSpeakerFormatter.format(persianTime, 0xFFFFFFFF.toInt())
+        assertFalse("Persian clock time must not be highlighted as a speaker", formattedPersianTime is android.text.Spanned)
+
+        assertTrue(TvAutoFitLayout.containsRtlScript("X را بزنید"))
+        assertTrue(TvAutoFitLayout.containsRtlScript("مایکل: بیا اینجا!"))
+        assertFalse(TvAutoFitLayout.containsRtlScript("Press R2 to shoot"))
+
+        val res = TvHttpServer.routeRequest(
+            "POST",
+            "/overlay",
+            """{"group":"SUBTITLE","text":"تست غیر چسبان","sequence":10,"ttlMs":null}"""
+        )
+        assertEquals(200, res.statusCode)
+        val expiry = TvReceiverManager.getEffectiveExpiryMs(TvGroupType.SUBTITLE)!!
+        assertTrue("Explicit JSON ttlMs:null must use default finite TTL instead of sticky Long.MAX_VALUE", expiry < Long.MAX_VALUE)
+    }
 }
+
